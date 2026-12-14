@@ -37,6 +37,7 @@ from open_webui.models.access_grants import AccessGrants
 from open_webui.models.config import Config
 from open_webui.models.groups import Groups
 from open_webui.models.models import Models
+from open_webui.utils import webos
 from open_webui.utils.tether import RelayClient, get_tether_connections
 from open_webui.models.users import UserModel
 from open_webui.socket.utils import RedisDict
@@ -128,7 +129,10 @@ async def get_models_request(
 ):
     if is_anthropic_url(url):
         return await get_anthropic_models(url, key, user=user)
-    return await send_get_request(request, f'{url}/models', key, user=user, config=config)
+    result = await send_get_request(request, f'{url}/models', key, user=user, config=config)
+    if (config or {}).get('webos') and isinstance(result, dict):
+        return webos.chat_catalog(result)
+    return result
 
 
 def openai_reasoning_model_handler(payload):
@@ -1635,6 +1639,9 @@ async def generate_chat_completion(
                 message['content'] = (
                     [{'type': 'text', 'text': text, 'cache_control': cache_control}] if cache_control and text else text
                 )
+
+    if api_config.get('webos') and not is_responses:
+        webos.prepare_chat(payload, headers, metadata, user.id if user else None)
 
     is_streaming_request = bool(payload.get('stream', False))
     if not is_streaming_request:
