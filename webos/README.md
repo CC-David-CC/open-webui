@@ -5,6 +5,32 @@ open-webui/open-webui main. Merge reviewed updates into webos/ksu, run the tests
 and update the WebOS test assembly pin only after qualification. The integration is
 opt-in. The ordinary Open WebUI authentication flow remains available outside this profile.
 
+## Direct links and automatic sign-in
+
+In the WebOS profile, a top-level visit to the app root, a chat URL or the
+auth page goes to `WEBOS_PARENT_ORIGIN/?open=open-webui`. WebOS restores its
+own session or shows its account sign-in form. After sign-in the desktop
+activates the user's existing Open WebUI window or opens one. A direct URL
+never selects a user or transfers a chat ID. Administrator onboarding and
+the local login form stay off even with an empty app database.
+
+Register `webos/app.mjs` in the signed-in desktop menu and include the app
+origin in the desktop frame policy. Build the redirect handler into the
+desktop before generating its release manifest. The input must already
+include the Open WebUI menu entry. Write to a new output file.
+
+```sh
+node webos/link-desktop.mjs /path/to/active-system/app.js /path/to/output/app.js
+node --test webos/link-desktop.test.mjs
+```
+
+The launcher exchanges a one-use ticket in the embedded frame. Preserve
+the browser's Sec-Fetch-Dest header through the reverse proxy so the
+frame stays on the app origin. Keep the app database and browser storage
+on a dedicated origin. Only the account, wallet and billing infrastructure
+are shared with other WebOS chat interfaces. Conversation histories remain
+separate.
+
 ## Local qualification
 
 From the repository root on Linux, with uv and Node 22 installed, run
@@ -47,7 +73,7 @@ The test uses the real app launcher with a simulated desktop host on port 5174.
 The PostgreSQL wallet and gateway integration test lives in the WebOS assembly
 as tests/open_webui_pg.py and uses the pinned platform repositories.
 
-## Test assembly contract
+## WebOS integration contract
 
 Use a dedicated app origin and database, one WebUI process and one launch broker.
 Both keep temporary session bindings in memory. Restarting either requires reopening
@@ -59,7 +85,7 @@ loopback exception for the local browser test.
   WEBOS_SESSION_SECRET is the hexadecimal encoding of the broker's random credential.
   Keep it stable, private and separate from WEBUI_SECRET_KEY.
 - Use a dedicated PostgreSQL DATABASE_URL and a single OPENAI_API_BASE_URLS ending
-  in /v1 at the **test** gateway. Keep discovery enabled. The application receives
+  in /v1 at the private gateway. Keep discovery enabled. The application receives
   an account-specific provider credential only on its server. Users do not enter one.
 - The profile disables shared chats, guest signup, temporary chat, external plugins
   and automatic inference tasks. Use a fresh database without imported accounts.
@@ -74,7 +100,10 @@ checks ownership and requests /v1/webui-receipts/{thread} on the private gateway
 This batches the underlying turn meter records and historical rates with checkpoint
 moves, which the public goal-usage response does not itemize. Only settled inference
 and posted transfers count toward the chat total. Streamed token counts are informational.
-The gateway enforces its existing balance and token limits.
+The gateway enforces its existing balance and token limits. The WebOS adapter
+requests up to 2,048 output tokens by default and preserves explicit output
+limits. The ledger settles measured usage. The output limit affects the
+initial reservation even when the final answer is short.
 
 Deleting a chat retries transcript cleanup before removing local history. If the
 gateway remains unavailable the operation fails and the chat remains for retry.

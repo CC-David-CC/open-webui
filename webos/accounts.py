@@ -1,5 +1,7 @@
 """Local two-user integration rehearsal. Run with the slim requirements and pgserver."""
 
+import contextlib
+import http.client
 import json
 import os
 import secrets
@@ -158,6 +160,20 @@ def test():
                     break
                 except OSError:
                     time.sleep(0.5)
+            # No new user should see Open WebUI's local administrator workflow.
+            public = call('/api/config')
+            assert not public.get('onboarding')
+            assert not public['features']['enable_login_form']
+            assert not public['features']['enable_signup']
+            for target in ('/', '/auth?redirect=%2F', '/c/example', '/webos/start'):
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1', 18276, timeout=5)) as conn:
+                    conn.request('GET', target, headers={'Sec-Fetch-Dest': 'document'})
+                    response = conn.getresponse()
+                    assert response.status == 302, (target, response.status)
+                    assert response.getheader('Location') == 'http://127.0.0.1:5174/?open=open-webui'
+            request = Request('http://127.0.0.1:18276/webos/start', headers={'Sec-Fetch-Dest': 'iframe'})
+            with urlopen(request, timeout=5) as response:
+                assert b'open-webui-ready' in response.read()
             a, b = tickets
             alice = call('/webos/launch', data={'ticket': a})['token']
             call('/webos/launch', data={'ticket': a}, expected=401)
@@ -193,6 +209,7 @@ def test():
                 ),
                 expected=409,
             )
+            assert CALLS[0][0]['max_tokens'] == 2048
             assert len(CALLS) == 1 and CALLS[0][1]['Idempotency-Key'].startswith('ow-')
             assert call(path, alice)['turns'][0]['cc'] == 1
             reply = secrets.token_urlsafe(32)

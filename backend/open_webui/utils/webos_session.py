@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 from fastapi import Depends, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 EXCHANGE = os.getenv('WEBOS_SESSION_EXCHANGE')
 sessions = {}
@@ -151,6 +151,16 @@ parent.postMessage('open-webui-ready',origin);
     @app.middleware('http')
     async def guard(request, call_next):
         path = request.url.path
+        # Direct visits must obtain a new desktop ticket. The embedded frame
+        # navigates to / after the one-time exchange and stays on this origin.
+        if request.method in ('GET', 'HEAD') and (
+            path in ('/', '/auth', '/auth/') or path.startswith('/c/')
+            or (path == '/webos/start' and request.headers.get('sec-fetch-dest') == 'document')
+        ) and request.headers.get('sec-fetch-dest') != 'iframe':
+            return RedirectResponse(
+                os.environ['WEBOS_PARENT_ORIGIN'].rstrip('/') + '/?open=open-webui',
+                status_code=302, headers={'Cache-Control': 'no-store'},
+            )
         if request.method not in ('GET', 'HEAD', 'OPTIONS') and request.headers.get('sec-fetch-site') in (
             'cross-site',
             'same-site',

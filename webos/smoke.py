@@ -113,7 +113,8 @@ def run():
                 UUID(receipt['X-WebOS-QCodex-Thread'])
                 UUID(receipt['X-WebOS-QCodex-Turn'])
                 assert body['model'] == model['id'] and body['stream_options']['include_usage']
-                assert set(body) <= {'model', 'messages', 'stream', 'stream_options'}, body
+                assert body['max_tokens'] == 2048
+                assert set(body) <= {'model', 'messages', 'stream', 'stream_options', 'max_tokens'}, body
             assert len(CALLS) == 4
             first, second = CALLS[1][1], CALLS[3][1]
             assert first['X-WebOS-QCodex-Thread'] == second['X-WebOS-QCodex-Thread']

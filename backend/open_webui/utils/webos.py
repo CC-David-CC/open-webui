@@ -41,6 +41,8 @@ def chat_catalog(response):
 
 
 def prepare_chat(payload, headers, metadata, user_id):
+    if "max_completion_tokens" not in payload:
+        payload.setdefault("max_tokens", 2048)
     if payload.get('stream'):
         payload.setdefault('stream_options', {})['include_usage'] = True
 
