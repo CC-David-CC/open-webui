@@ -10,6 +10,7 @@ def chat_catalog(response):
         if (
             info.get('kind') != 'worker_group'
             or info.get('schema') != 1
+            or info.get('processor', 'gpu') != 'gpu'
             or info.get('continuation_only')
             or info.get('maintenance')
             or not info.get('slots')
@@ -26,11 +27,16 @@ def chat_catalog(response):
                 f"CC per 1,000 tokens — fresh input {rates['input']}, output {rates['output']}, "
                 f"resident {rates['resident']}, RAM {rates['ram']}, disk {rates['disk']}."
             )
-        models.append({
-            **model,
-            'name': f"{model['id'].split('-')[0].upper()} · {label} · {mode}",
-            'meta': {'description': description, 'capabilities': {'vision': bool(info.get('vision'))}},
-        })
+        speed = info.get('sample_output_tps')
+        if type(speed) in (float, int) and speed > 0:
+            description += f' December 2026 sample: {speed:g} output tokens/s.'
+        models.append(
+            {
+                **model,
+                'name': f"{model['id'].split('-')[0].upper()} · {label} · {mode}",
+                'meta': {'description': description, 'capabilities': {'vision': bool(info.get('vision'))}},
+            }
+        )
     return {**response, 'data': models}
 
 
@@ -44,3 +50,14 @@ def prepare_chat(payload, headers, metadata, user_id):
         turn = uuid5(thread, str(metadata['message_id']))
         headers['X-WebOS-QCodex-Thread'] = str(thread)
         headers['X-WebOS-QCodex-Turn'] = str(turn)
+        # Transport retries can receive fresh Open WebUI run IDs. Bind to the
+        # stable assistant message and distinguish explicit continuation rounds.
+        import hashlib
+        import json
+
+        round_id = 'reply'
+        if metadata.get('assistant_message_id') or any(
+            m.get('role') == 'tool' for m in payload.get('messages', [])
+        ):
+            round_id = hashlib.sha256(json.dumps(payload['messages'], sort_keys=True).encode()).hexdigest()
+        headers['Idempotency-Key'] = 'ow-' + str(uuid5(turn, round_id))

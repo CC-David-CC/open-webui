@@ -842,7 +842,7 @@ async def signup_handler(
         password=hashed,
         name=name,
         profile_image_url=profile_image_url,
-        role=await Config.get('ui.default_user_role'),
+        role='user' if source == 'webos' else await Config.get('ui.default_user_role'),
         db=db,
     )
     if not user:
@@ -850,7 +850,7 @@ async def signup_handler(
 
     # Atomically check if this is the only user *after* the insert.
     # Only the single user present at this point should become admin.
-    if await Users.get_num_users(db=db) == 1:
+    if source != 'webos' and await Users.get_num_users(db=db) == 1:
         await Users.update_user_role_by_id(user.id, 'admin', db=db)
         user = await Users.get_user_by_id(user.id, db=db)
         await Config.upsert({'ui.enable_signup': False})

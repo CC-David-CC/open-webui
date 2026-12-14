@@ -1,47 +1,82 @@
 # Open WebUI for WebOS
 
-This is an independent app repository. Keep main aligned with open-webui/open-webui main.
-Merge reviewed upstream updates into webos/ksu and rerun the smoke test before considering
-a WebOS parent pin. No launcher, production credentials, or deployment are included.
+This repository owns the app and its desktop launcher. Keep main aligned with
+open-webui/open-webui main. Merge reviewed updates into webos/ksu, run the tests below,
+and update the WebOS test assembly pin only after qualification. The integration is
+opt-in. The ordinary Open WebUI authentication flow remains available outside this profile.
 
-## Local test
+## Local qualification
 
-From the repository root on Linux with uv installed, run
+From the repository root on Linux, with uv and Node 22 installed, run
 
 ```sh
 uv venv --python 3.12
-uv pip install -r backend/requirements-slim.txt
+uv pip install -r backend/requirements-slim.txt pgserver==0.1.4
 .venv/bin/python webos/smoke.py
+.venv/bin/python webos/accounts.py
 ```
 
-The test starts the real slim backend and a simulated provider on ephemeral loopback
-ports, creates a disposable SQLite account and exercises the authenticated catalog and
-streaming chat routes. Prices, models and replies are fixtures. To try the browser UI,
-run the test with `--preview` and use its disposable login. If there is no frontend build,
-use Node 22 in a second terminal with `npm ci` and
-`WEBUI_BACKEND_URL=http://127.0.0.1:PORT npx vite dev --host 127.0.0.1`
-using the printed backend port. Stop the preview with Ctrl+C.
+The smoke test exercises a disposable SQLite backend. The account rehearsal uses
+temporary PostgreSQL, two synthetic WebOS identities and a loopback provider.
+It exercises account separation, a second login, duplicate submission, logout,
+receipt access and deletion. All amounts in the browser rehearsal are fixtures.
 
-## Integration contract
+For the browser test, run the following in separate terminals. The preview prints
+a one-use ticket and must stay open until the browser test completes.
 
-The opt-in OpenAI connection flag is `OPENAI_API_CONFIGS='{"0":{"webos":true}}'`
-for connection zero. The intended API base is `https://api.ksu.codes/v1`.
-Use dynamic discovery. A manual list bypasses worker capability checks. The selector
-uses the advertised hardware and vision support, with the five CC rates per thousand
-tokens in the description. Hardware labels do not guarantee throughput. CPU workers
-marked continuation-only and workers in maintenance are omitted.
+```sh
+.venv/bin/python webos/accounts.py --preview
+```
 
-A saved chat and assistant message map to user-scoped QCodex thread and turn UUIDs.
-Streaming requests ask for usage. For settlement, use the owner's authenticated
-`GET /v1/goal-usage?scope=turn&thread=…&turn=…` receipt once pending reaches zero.
-Only gateway receipts can distinguish resident, host RAM, local disk, evaluated and
-accepted tokens. Never debit from streamed token counts or advertised rates.
+```sh
+npm ci --ignore-scripts
+npm run crypto:verify
+WEBUI_BACKEND_URL=http://127.0.0.1:18276 npx vite dev --host 127.0.0.1 --port 5187 --strictPort
+```
 
-Before shared testing, bind each session to its WebOS account on the server.
-A shared provider key charges its owner for every user. Keep automatic title, tag,
-follow-up and autocomplete requests disabled to avoid extra metered calls. Add
-per-request webos_max_cc, replay-safe request IDs per model call and receipt display
-before enabling spending. CPU continuation requires a prepared parent, a quote,
-and a separate child thread. Cross-host copies need explicit transfer approval,
-a ceiling and status reconciliation through /v1/chat-cache. None of those actions
-are performed by the preview.
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" playwright@1.56.1
+"$tools/node_modules/.bin/playwright" install chromium
+read -rs PREVIEW_TICKET
+NODE_PATH="$tools/node_modules" PREVIEW_TICKET="$PREVIEW_TICKET" node webos/browser.cjs
+```
+
+Paste the printed ticket at the read prompt. Stop the preview and Vite with Ctrl+C.
+The test uses the real app launcher with a simulated desktop host on port 5174.
+The PostgreSQL wallet and gateway integration test lives in the WebOS assembly
+as tests/open_webui_pg.py and uses the pinned platform repositories.
+
+## Test assembly contract
+
+Use a dedicated app origin and database, one WebUI process and one launch broker.
+Both keep temporary session bindings in memory. Restarting either requires reopening
+the app. The launcher accepts an HTTPS origin supplied by WebOS, plus an explicit
+loopback exception for the local browser test.
+
+- Set WEBOS_APP_ORIGIN to the app origin and WEBOS_PARENT_ORIGIN to the desktop origin.
+- WEBOS_SESSION_EXCHANGE points to the private /internal-open-webui/session endpoint.
+  WEBOS_SESSION_SECRET is the hexadecimal encoding of the broker's random credential.
+  Keep it stable, private and separate from WEBUI_SECRET_KEY.
+- Use a dedicated PostgreSQL DATABASE_URL and a single OPENAI_API_BASE_URLS ending
+  in /v1 at the **test** gateway. Keep discovery enabled. The application receives
+  an account-specific provider credential only on its server. Users do not enter one.
+- The profile disables shared chats, guest signup, temporary chat, external plugins
+  and automatic inference tasks. Use a fresh database without imported accounts.
+  Include the app origin in the desktop frame policy and preserve streaming and
+  WebSocket upgrades through the isolated test proxy.
+
+## Accounting
+
+Saved chat and assistant IDs map to user-scoped QCodex thread and turn UUIDs.
+The browser reads /webos/receipts/{chat} on open, completion and refresh. The backend
+checks ownership and requests /v1/webui-receipts/{thread} on the private gateway.
+This batches the underlying turn meter records and historical rates with checkpoint
+moves, which the public goal-usage response does not itemize. Only settled inference
+and posted transfers count toward the chat total. Streamed token counts are informational.
+The gateway enforces its existing balance and token limits.
+
+Deleting a chat retries transcript cleanup before removing local history. If the
+gateway remains unavailable the operation fails and the chat remains for retry.
+Shared-account deployment, actual GPU traffic, CPU continuation and transfer initiation
+are outside this rehearsal.

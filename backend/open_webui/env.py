@@ -39,6 +39,22 @@ try:
 except ImportError:
     print('dotenv not installed, skipping...')
 
+# Only the dedicated, single-provider WebOS instance uses this profile.
+if os.getenv('WEBOS_SESSION_EXCHANGE'):
+    for flag in (
+        'ENABLE_SIGNUP', 'ENABLE_OAUTH_SIGNUP', 'ENABLE_API_KEYS', 'ENABLE_AUTOMATIONS',
+        'ENABLE_AUTOMATION_WEBHOOKS', 'ENABLE_OLLAMA_API', 'ENABLE_PERSISTENT_CONFIG',
+        'ENABLE_TITLE_GENERATION', 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION',
+        'ENABLE_FOLLOW_UP_GENERATION', 'ENABLE_CHANNELS', 'ENABLE_WEB_SEARCH', 'ENABLE_PLUGINS',
+        'USER_PERMISSIONS_CHAT_SHARE', 'USER_PERMISSIONS_CHAT_TEMPORARY', 'BYPASS_MODEL_ACCESS_CONTROL',
+    ):
+        os.environ[flag] = 'false'
+    os.environ.update(
+        WEBUI_AUTH='true', OPENAI_API_KEYS='unused', OPENAI_API_KEY='',
+        OPENAI_API_CONFIGS='{"0":{"webos":true}}', ENABLE_OPENAI_API='true',
+        CORS_ALLOW_ORIGIN=os.environ['WEBOS_APP_ORIGIN'],
+    )
+
 DOCKER = os.getenv('DOCKER', 'False').lower() == 'true'
 USE_SLIM = os.getenv('USE_SLIM_DOCKER', 'False').lower() == 'true'
 

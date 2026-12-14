@@ -1,4 +1,5 @@
 <script lang="ts">
+	import WebOSReceipt from '../WebOSReceipt.svelte';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
 	import CopyIcon from '$lib/components/layout/Sidebar/icons/Copy.svelte';
 	import TrashIcon from '$lib/components/layout/Sidebar/icons/Trash.svelte';
@@ -1032,6 +1033,7 @@
 								/>
 							{/if}
 
+							<WebOSReceipt chat={chatId} message={message.id} done={message.done} />
 							{#if !compacting && !message.done && !message.error && (hasResponseContent || !hasVisibleStatus)}
 								<div class="text-[0.90625rem] leading-relaxed">
 									<span

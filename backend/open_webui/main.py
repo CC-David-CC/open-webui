@@ -778,6 +778,10 @@ app.add_middleware(
 )
 
 
+from open_webui.utils import webos_session
+if webos_session.EXCHANGE:
+    webos_session.install(app)
+
 app.mount('/ws', socket_app)
 
 
@@ -1085,6 +1089,8 @@ async def chat_completion(
     model_id = form_data.get('model', None)
     set_audit_model(model_id)
     tasks = form_data.pop('background_tasks', None)
+    if webos_session.EXCHANGE:
+        tasks = None
     normalize_machine_id(form_data)
 
     from open_webui.utils.machines import (
@@ -1334,6 +1340,9 @@ async def chat_completion(
 
         if is_new_chat:
             metadata['chat_id'] = str(uuid4())
+            if webos_session.EXCHANGE and metadata['user_message_id']:
+                # Duplicate submissions must not create separately billable threads.
+                metadata['chat_id'] = str(webos_session.thread_id(user.id, metadata['user_message_id']))
 
         # New replies are saved with their run and start in the same write as the turn.
         for assistant_message in message_ids:

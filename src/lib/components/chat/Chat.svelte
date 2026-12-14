@@ -1,4 +1,5 @@
 <script lang="ts">
+	import WebOSReceipt from './WebOSReceipt.svelte';
 	import { getMachines } from '$lib/apis/machines';
 	import { resolveToolApprovalMode } from '$lib/utils/toolPermissions';
 	import type { AppLayoutContext, MachineContext } from '$lib/types';
@@ -6378,6 +6379,7 @@
 {/snippet}
 
 {#snippet renderChatStatus()}
+	<WebOSReceipt chat={$chatId} />
 	<ChatStatus
 		chatId={$chatId}
 		{contextUsage}

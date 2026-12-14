@@ -37,7 +37,7 @@ from open_webui.models.access_grants import AccessGrants
 from open_webui.models.config import Config
 from open_webui.models.groups import Groups
 from open_webui.models.models import Models
-from open_webui.utils import webos
+from open_webui.utils import webos, webos_session
 from open_webui.utils.tether import RelayClient, get_tether_connections
 from open_webui.models.users import UserModel
 from open_webui.socket.utils import RedisDict
@@ -129,6 +129,8 @@ async def get_models_request(
 ):
     if is_anthropic_url(url):
         return await get_anthropic_models(url, key, user=user)
+    if webos_session.EXCHANGE and (config or {}).get('webos'):
+        key = webos_session.credential(user)
     result = await send_get_request(request, f'{url}/models', key, user=user, config=config)
     if (config or {}).get('webos') and isinstance(result, dict):
         return webos.chat_catalog(result)
@@ -1514,7 +1516,7 @@ async def generate_chat_completion(
                 payload = await apply_system_prompt_to_body(system, payload, metadata, user)
 
         await check_model_access(user, model_info, bypass_filter)
-    elif tether_model is None:
+    elif tether_model is None and not webos_session.is_worker((request.app.state.OPENAI_MODELS or {}).get(model_id)):
         await check_model_access(user, None, bypass_filter)
 
     # `relay` is closed with the response; the shared pool session never is.
@@ -1642,6 +1644,11 @@ async def generate_chat_completion(
 
     if api_config.get('webos') and not is_responses:
         webos.prepare_chat(payload, headers, metadata, user.id if user else None)
+        if webos_session.EXCHANGE:
+            from open_webui.models.chats import Chats
+            if not metadata or not metadata.get('message_id') or not await Chats.get_chat_by_id_and_user_id(metadata.get('chat_id'), user.id):
+                raise HTTPException(403, 'Save a private conversation before sending')
+            headers['Authorization'] = 'Bearer ' + webos_session.credential(user)
 
     is_streaming_request = bool(payload.get('stream', False))
     if not is_streaming_request:

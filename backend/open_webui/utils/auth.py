@@ -613,6 +613,12 @@ def get_verified_user(user=Depends(get_current_user)):
 
 async def get_verified_user_by_token(token: str, redis=None):
     """Resolve a verified user from a raw token, for WebSocket handshakes that run outside the HTTP dependency chain."""
+    from open_webui.utils import webos_session
+    if webos_session.EXCHANGE:
+        try:
+            await webos_session.validate(token)
+        except HTTPException:
+            return None
     decoded = decode_token(token)
     if decoded is None or 'id' not in decoded:
         return None

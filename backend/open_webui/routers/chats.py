@@ -865,6 +865,11 @@ async def delete_all_user_chats(
         )
 
     chat_ids = await Chats.get_chat_ids_by_user_id(user.id, db=db)
+    from open_webui.utils import webos_session
+    if webos_session.EXCHANGE:
+        for chat_id in chat_ids:
+            await stop_item_runs(request.app.state.redis, chat_id)
+            await webos_session.receipts(user, chat_id, delete=True)
     result = await Chats.delete_chats_by_user_id(user.id, db=db)
     if result:
         # Delete first so stopped sub-agents have no chat to report back to.
@@ -1967,6 +1972,10 @@ async def delete_chat_by_id(
     # Cancel any in-flight LLM tasks (streaming, title/tags generation) before
     # deleting the chat to prevent orphaned requests.
     await stop_item_runs(request.app.state.redis, id)
+
+    from open_webui.utils import webos_session
+    if webos_session.EXCHANGE:
+        await webos_session.receipts(user, id, delete=True)
 
     # Delete first so stopped sub-agents have no chat to report back to.
     if user.role == 'admin':

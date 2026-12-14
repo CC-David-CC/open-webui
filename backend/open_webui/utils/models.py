@@ -517,6 +517,9 @@ async def add_tether_model(request: Request, user, model_id, models=None):
 
 
 async def check_model_access(user, model, model_info=None, db=None):
+    from open_webui.utils.webos_session import is_worker
+    if is_worker(model):
+        return
     if model.get('owner_id') is not None and model.get('owner_id') == getattr(user, 'id', None):
         # The caller's own connection, resolved from their settings.
         return
@@ -590,8 +593,12 @@ async def get_filtered_models(models, user, db=None):
             db=db,
         )
 
+        from open_webui.utils.webos_session import is_worker
         filtered_models = []
         for model in models:
+            if is_worker(model):
+                filtered_models.append(model)
+                continue
             model_info = model_infos.get(model['id'])
             if model_info:
                 if (

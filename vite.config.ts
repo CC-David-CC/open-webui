@@ -68,6 +68,7 @@ export default defineConfig({
 	},
 	server: {
 		proxy: {
+            '/webos/': {target: backendTarget, changeOrigin: true},
 			'/api': {
 				target: backendTarget,
 				changeOrigin: true,
