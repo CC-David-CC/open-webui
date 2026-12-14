@@ -31,6 +31,13 @@ on a dedicated origin. Only the account, wallet and billing infrastructure
 are shared with other WebOS chat interfaces. Conversation histories remain
 separate.
 
+## Metered chat
+
+The WebOS profile omits Open WebUI's automatic built-in tools, including
+previous-chat search, notes, memories, and calendars. Plain text chat uses
+the current conversation. The provider still meters actual input, cache
+loads and output. Changing the tool list can cause a fresh prompt evaluation.
+
 ## Local qualification
 
 From the repository root on Linux, with uv and Node 22 installed, run

@@ -42,6 +42,9 @@ class Gateway(BaseHTTPRequestHandler):
         if self.path != '/v1/chat/completions' or self.headers.get('Authorization') != f'Bearer {KEY}':
             return self.send_error(403)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        # accounts.py also uses this provider for the session-backed browser test.
+        if body.get('tools') or body.get('tool_choice'):
+            return self.send_error(400, 'Unexpected tools on a plain WebOS chat')
         CALLS.append((body, self.headers))
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
