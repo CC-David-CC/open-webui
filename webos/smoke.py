@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -43,15 +44,39 @@ class Gateway(BaseHTTPRequestHandler):
             return self.send_error(403)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         # accounts.py also uses this provider for the session-backed browser test.
-        if body.get('tools') or body.get('tool_choice'):
+        tools = {t['function']['name'] for t in body.get('tools', [])}
+        last = body['messages'][-1]
+        delta = dict(role='assistant', content='Local test reply')
+        finish = 'stop'
+        if last.get('content') == 'Use the open calculator':
+            assert tools == {'webos_calculator_calculate', 'ask_user', 'write_todos'}, tools
+            call = dict(index=0, id='call_calculator', type='function', function=dict(
+                name='webos_calculator_calculate', arguments=json.dumps(dict(expression='21*2'))))
+            delta, finish = dict(role='assistant', tool_calls=[call]), 'tool_calls'
+        elif last['role'] == 'tool' and last['tool_call_id'] == 'call_upload':
+            assert 'sample' in str(last['content']), str(last)[:200]
+            delta['content'] = 'File tools ready'
+        elif last['role'] == 'tool':
+            assert '42' in str(last['content']), str(last)[:150]
+            assert CALLS[-1][1]['X-WebOS-QCodex-Turn'] == self.headers['X-WebOS-QCodex-Turn']
+            assert CALLS[-1][1]['Idempotency-Key'] != self.headers['Idempotency-Key']
+            delta['content'] = 'Calculator returned 42'
+        elif 'Read the attached test file' in str(last.get('content')):
+            assert tools == {'view_file', 'display_file'}, tools
+            assert 'fixture.txt' in str(last['content'])
+            file_id = re.search(r' id="([a-z0-9-]+)"', last['content'])[1]
+            call = dict(index=0, id='call_upload', type='function', function=dict(
+                name='view_file', arguments=json.dumps(dict(file_id=file_id))))
+            delta, finish = dict(role='assistant', tool_calls=[call]), 'tool_calls'
+        elif body.get('tools') or body.get('tool_choice'):
             return self.send_error(400, 'Unexpected tools on a plain WebOS chat')
         CALLS.append((body, self.headers))
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         for choices, usage in [
-            ([dict(index=0, delta=dict(role='assistant', content='Local test reply'))], None),
-            ([dict(index=0, delta={}, finish_reason='stop')], None),
+            ([dict(index=0, delta=delta)], None),
+            ([dict(index=0, delta={}, finish_reason=finish)], None),
             ([], dict(prompt_tokens=5, completion_tokens=3, total_tokens=8)),
         ]:
             event = dict(id='chatcmpl-test', model=body['model'], object='chat.completion.chunk',

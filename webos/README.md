@@ -38,6 +38,33 @@ previous-chat search, notes, memories, and calendars. Plain text chat uses
 the current conversation. The provider still meters actual input, cache
 loads and output. Changing the tool list can cause a fresh prompt evaluation.
 
+## Tools from open windows
+
+The desktop provides `window.codiDesktopCommands`. On each interactive turn
+the server asks the originating WebUI socket for its mounted commands.
+The launcher accepts requests only from its own WebUI frame and origin.
+It keeps window and document bindings in the parent, checks the current
+session, and calls the registered handler. A closed window or replaced
+document invalidates that target. There is no new confirmation dialog.
+A registered command may change a document or perform a save. Existing
+application rules still apply. Minimized windows still count as open.
+
+* With no commands or uploads, the chat sends zero automatic tools.
+* Up to six small commands appear as native function tools. Above six
+  commands or 5,000 serialized characters, `webos_commands` finds matching
+  schemas in pages of six and `webos_execute` runs a selected command.
+  Both modes include `ask_user` and `write_todos`.
+* An uploaded file adds `view_file` and `display_file`, scoped to the
+  conversation's attachments. Set `BYPASS_EMBEDDING_AND_RETRIEVAL=true`
+  in the offline WebOS profile to extract text without a vector service.
+* Each model request, including a follow-up with a tool result, gets its
+  own idempotency key and contributes to the same assistant turn receipt.
+  Tool results already in the conversation remain part of that conversation.
+
+Deploy the frontend, backend and matching launcher together. Rebuild the
+desktop launcher inventory with the new app hash. Refresh the desktop
+and reopen the app to pick up the launcher.
+
 ## Local qualification
 
 From the repository root on Linux, with uv and Node 22 installed, run
@@ -45,9 +72,16 @@ From the repository root on Linux, with uv and Node 22 installed, run
 ```sh
 uv venv --python 3.12
 uv pip install -r backend/requirements-slim.txt pgserver==0.1.4
+.venv/bin/python webos/commands.py
+node --test webos/*.test.mjs
 .venv/bin/python webos/smoke.py
 .venv/bin/python webos/accounts.py
 ```
+
+To also exercise a mounted Calculator and an upload, set `CALC_FIXTURE`
+for the browser test to a local directory containing the desktop command
+registry as `registry.mjs`, the Calculator module as `calc.mjs`, and its
+matching `engine-worker.mjs`. These app artifacts stay outside this fork.
 
 The smoke test exercises a disposable SQLite backend. The account rehearsal uses
 temporary PostgreSQL, two synthetic WebOS identities and a loopback provider.

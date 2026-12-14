@@ -543,6 +543,20 @@
 		// must ALWAYS be processed regardless of active chat or tab visibility,
 		// because the backend's sio.call blocks waiting for our callback response.
 		if (data?.session_id === $socket.id) {
+			if (type === 'webos:commands' && typeof cb === 'function') {
+				if (window.parent === window || !data.origin) return cb(null);
+				// A one-shot port keeps responses bound to the initiating socket call.
+				const { port1, port2 } = new MessageChannel();
+				const finish = (result) => {
+					clearTimeout(timer);
+					port1.close();
+					cb(result);
+				};
+				const timer = setTimeout(() => finish(null), data.action === 'list' ? 1000 : 30000);
+				port1.onmessage = (event) => finish(event.data);
+				window.parent.postMessage({ type, request: data.request, action: data.action }, data.origin, [port2]);
+				return;
+			}
 			if (type === 'execute:python') {
 				console.log('execute:python', data);
 				executePythonAsWorker(data.id, data.code, cb, data.files || []);

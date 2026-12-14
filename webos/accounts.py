@@ -89,6 +89,10 @@ class Broker(Gateway):
                     transfers=[],
                 )
             )
+        else:
+            item = next(item for item in items if item['turn'] == turn)
+            item['requests'].append(item['requests'][0].copy())
+            item['cc'] += 1
         self.headers.replace_header('Authorization', 'Bearer ' + KEY)
         super().do_POST()
         if '--preview' in sys.argv:
@@ -107,6 +111,7 @@ def test():
             DATA_DIR=directory + '/data',
             USE_SLIM_DOCKER='true',
             OFFLINE_MODE='true',
+            BYPASS_EMBEDDING_AND_RETRIEVAL='true',
             DATABASE_URL=pg.get_uri(),
             WEBUI_SECRET_KEY=secrets.token_hex(),
             WEBOS_SESSION_SECRET=KEY,

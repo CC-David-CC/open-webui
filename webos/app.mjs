@@ -1,3 +1,38 @@
+// Each turn sees only commands registered by windows on this desktop.
+// Keep the registry and document bindings in the parent frame.
+export function desktopCommands(registry, valid) {
+  const snapshots = new Map();
+  return async (action, request) => {
+    if (!valid() || !registry) return null;
+    if (action === 'list') {
+      const commands = registry.list();
+      if (!commands.length) return null;
+      const id = crypto.randomUUID();
+      if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value);
+      snapshots.set(id, commands);
+      return {id, commands:commands.map(({appId,windowId,id,description,parameters}) =>
+        ({appId,windowId,id,description,parameters}))};
+    }
+    if (action !== 'execute' || !Number.isInteger(request?.index)) return null;
+    const command = snapshots.get(request.id)?.[request.index];
+    if (!command) return {error:'Desktop command expired.'};
+    const {appId,windowId,id,documentToken} = command;
+    if (!registry.list().some(c => c.appId === appId && c.windowId === windowId &&
+          c.id === id && c.documentToken === documentToken)) {
+      return {error:'Window closed or document changed. Request a fresh list on the next turn.'};
+    }
+    try {
+      const result = await registry.execute({windowId,command:id,args:request.args,
+        ...(documentToken ? {expectedDocumentToken:documentToken} : {})});
+      if (!valid()) return null;
+      const text = JSON.stringify(result ?? {done:true});
+      return text.length <= 65536 ? JSON.parse(text) : {error:'Result too large. Request a smaller range.'};
+    } catch (e) {
+      return valid() ? {error:String(e.message).slice(0,512),committed:e.committed === true} : null;
+    }
+  };
+}
+
 // The app origin comes from the trusted launch service, never a URL parameter.
 export function mount(host) {
   const session = host.session();
@@ -23,11 +58,17 @@ export function mount(host) {
     frame.title = 'Open WebUI';
     frame.style.cssText = 'width:100%;height:100%;flex:1;min-height:0;border:0';
     frame.referrerPolicy = 'no-referrer';
+    const commands = desktopCommands(window.codiDesktopCommands, valid);
+    let launched = false;
     const receive = event => {
       if (event.origin !== origin || event.source !== frame.contentWindow || !valid()) return;
-      if (event.data === 'open-webui-ready') {
-        window.removeEventListener('message', receive);
+      if (!launched && event.data === 'open-webui-ready') {
+        launched = true;
         frame.contentWindow.postMessage({ticket}, origin);
+      } else if (launched && event.data?.type === 'webos:commands' && event.ports.length === 1) {
+        const port = event.ports[0];
+        commands(event.data.action,event.data.request).catch(() => null)
+          .then(result => port.postMessage(valid() ? result : null)).finally(() => port.close());
       }
     };
     window.addEventListener('message', receive, {signal:host.signal});

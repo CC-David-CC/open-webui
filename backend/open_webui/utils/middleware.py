@@ -2392,8 +2392,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     pending_assistant_message = None
     chat = await Chats.get_chat_metadata_by_id(chat_id) if is_saved_chat_id(chat_id) else None
     is_note_chat = bool(chat and (chat.meta or {}).get('internal') is True and (chat.meta or {}).get('type') == 'note')
-    # The metered WebOS profile does not attach the WebUI tool catalog.
-    # Gate it before building schemas, registering handlers or adding context.
+    # Resolve WebOS tools separately, with no automatic history or memory access.
+    webos_turn = (
+        os.getenv('WEBOS_SESSION_EXCHANGE') and metadata.get('session_id') and payload_tools is None
+        and metadata.get('params', {}).get('function_calling') != 'legacy'
+        and not metadata.get('internal') and not getattr(request.state, 'subagent', False)
+    )
     use_builtin_tools = not os.getenv('WEBOS_SESSION_EXCHANGE') and (
         is_note_chat
         or (
@@ -2550,6 +2554,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             message['output'] = strip_reasoning_details(output)
         if message.get('role') == 'assistant' and isinstance(output, list):
             message['output'] = strip_tool_images(message['output'], model)
+
+    if webos_turn:
+        from open_webui.utils.webos_commands import attachment_ids
+        webos_files = attachment_ids(form_data.get('messages', []), form_data.get('files'))
+        metadata['include_file_context'] = bool(webos_files and chat and chat.user_id == user.id)
 
     form_data['messages'] = process_messages_with_output(
         form_data.get('messages', []),
@@ -3190,6 +3199,22 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     tools_dict[name] = tool_dict
                 elif name == 'display_file' and tools_dict[name].get('type') == 'terminal':
                     tools_dict[name] = {**tools_dict[name], 'file_tool': tool_dict}
+
+        if webos_turn:
+            from open_webui.utils.webos_commands import attached_only, open_commands
+
+            commands = await open_commands(event_caller, metadata['session_id'])
+            tools_dict.update(commands)
+            selected = {'ask_user', 'write_todos'} if commands else set()
+            if webos_files:
+                selected.update({'view_file', 'display_file'})
+            if selected:
+                available = await get_builtin_tools(request, extra_params, features, model)
+                for name in sorted(selected.intersection(available)):
+                    item = available[name]
+                    if name in ('view_file', 'display_file'):
+                        item['callable'] = attached_only(item['callable'], webos_files)
+                    tools_dict[name] = item
 
         await filter_user_terminal_tools(request, user, tools_dict, metadata, extra_params)
 
