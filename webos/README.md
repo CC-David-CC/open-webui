@@ -5,6 +5,35 @@ open-webui/open-webui main. Merge reviewed updates into webos/ksu, run the tests
 and update the WebOS test assembly pin only after qualification. The integration is
 opt-in. The ordinary Open WebUI authentication flow remains available outside this profile.
 
+## Signed-in browser checks on December 15, 2026
+
+Open **Office → Open WebUI** from a signed-in WebOS desktop. Search the model
+picker, dismiss it and type a draft. Close the app without sending. Reopen
+it in the same browser tab to recover the draft. To remove it with a
+keyboard, select the text and press Backspace.
+
+| Chromium renderer | 1366 × 810 | 820 × 1100 | 390 × 844 |
+| --- | --- | --- | --- |
+| NVIDIA RTX PRO 6000 | Passed | Passed | Passed |
+| SwiftShader enabled explicitly | Passed | Passed | Passed |
+
+The six runs reached an unsent draft within six seconds of launching the app
+and recovered it after reopening. The smaller layouts used emulated touch.
+A hardware GPU was optional for this workflow with SwiftShader enabled.
+Automatic fallback, Intel hardware and physical touch devices still need
+verification. These tests measured the browser interface only. They sent
+no message and did not exercise model output or billing.
+
+On one phone-sized run an automated clear left the draft selected. Select
+All and Backspace cleared it, and it stayed empty across a second reopen on
+the phone and tablet checks that used the keyboard. The browser also logged
+missing settings and Ollama version responses and a denied guest-network
+status request. Those responses did not prevent draft recovery.
+
+The tested launcher is `0d61e88994b7f43dea0c4e6a6c1d5b9f18a5f186`.
+[The WebOS sign-in repair](https://github.com/CC-David-CC/WebOS/commit/26eedf70e58aaabd4c73759590ad684724fdbc9f)
+registers the launch and private exchange handlers.
+
 ## Direct links and automatic sign-in
 
 In the WebOS profile, a top-level visit to the app root, a chat URL or the
