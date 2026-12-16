@@ -5,7 +5,7 @@ import {conversionCommands,desktopCommands} from './app.mjs';
 
 async function fixture() {
   const owner = new AbortController();
-  const context = {version:0,thread:crypto.randomUUID(),turn:'a'.repeat(32),signal:owner.signal};
+  const context = {version:0,thread:crypto.randomUUID(),turn:'a'.repeat(32),conversionRenderer:'a'.repeat(32),signal:owner.signal};
   const id=crypto.randomUUID();
   const args={path:'Music/tone.wav',revision:22,format:'flac'};
   const proof={index:1,revision:22,digest:createHash('sha256').update(id+'\0'+args.path).digest('hex')};
@@ -99,7 +99,7 @@ test('only saved lists get consent and other mixed window actions retain their i
   });
   assert.deepEqual(await run('list',request,{...ctx,thread:'temporary:1'}),{commands:[commands[3]]});
   const owner=new AbortController();
-  const session={...ctx,thread:saved,signal:owner.signal};
+  const session={...ctx,thread:saved,conversionRenderer:ctx.turn,signal:owner.signal};
   assert.equal((await run('list',request,session)).conversionWrapper,1);
   for(const index of [0,2,3]) await run('execute',{...request,id,index,args:{}},session);
   owner.abort();

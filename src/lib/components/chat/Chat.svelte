@@ -1,4 +1,7 @@
 <script lang="ts">
+	import {
+		bindConversionConfirmation, endConversionConfirmation, stopConversion
+	} from '$lib/utils/webosConversion.js';
 	import { bindBlankConfirmation, endBlankConfirmation, stopBlank } from '$lib/utils/webosBlank.js';
 	import WebOSReceipt from './WebOSReceipt.svelte';
 	import { getMachines } from '$lib/apis/machines';
@@ -352,6 +355,7 @@
 	let eventInteractionId: string | null = null;
 	type BrowserInteraction = {
 		blankQuestion?: string;
+		conversionQuestion?: boolean;
 		id: string;
 		messageId: string;
 		type: string;
@@ -1973,7 +1977,7 @@
 			);
 			return;
 		}
-		if (!event?.data?.data?.blank && event?.data?.type !== 'webos:commands') console.log(event);
+		if (!event?.data?.data?.blank && !event?.data?.data?.conversion && event?.data?.type !== 'webos:commands') console.log(event);
 		if (event?.data?.type === 'voice:play_animation') {
 			cb?.(
 				routeAvatarAnimation(eventTarget, event, {
@@ -1995,6 +1999,7 @@
 		const interactionData = event?.data?.data;
 		if (interactionType === 'request:interaction:done') {
 			endBlankConfirmation(event);
+			endConversionConfirmation(event);
 			if (eventInteractionId && eventInteractionId === interactionData?.interaction_id) {
 				showEventConfirmation = false;
 				eventInteractionId = null;
@@ -2014,6 +2019,16 @@
 				if (!embedded && !$openEmbeddedChatIds.has(event.chat_id))
 					cb({ status: 'cancelled', answers: {} });
 				return;
+			}
+			const conversionQuestion = interactionType === 'confirmation' &&
+				!!(interactionData.conversion || interactionData.tool_call.name === 'webos_files_review_convert');
+			if (conversionQuestion) {
+				cb = bindConversionConfirmation(event, cb, () => {
+					browserInteractions = browserInteractions.filter(
+						(item) => item.id !== interactionData.interaction_id
+					);
+				});
+				if (!cb) return;
 			}
 			let blankQuestion;
 			if (interactionType === 'confirmation' && (interactionData.blank ||
@@ -2042,6 +2057,7 @@
 				...browserInteractions,
 				{
 					blankQuestion,
+					conversionQuestion,
 					id: interactionData?.interaction_id ?? uuidv4(),
 					messageId: event.message_id,
 					type: interactionType,
@@ -5857,6 +5873,7 @@
 		if (responseMessage && (responseMessage.user_id ?? chat?.user_id ?? $user?.id) !== $user?.id)
 			return;
 		stopBlank($chatId, messageId);
+		stopConversion($chatId, messageId);
 		eventTarget.dispatchEvent(new CustomEvent('voice:cancel_animation'));
 		cancelBrowserInteractions();
 		if (bridge?.connected && responseMessage) responseMessage.bridgeStopping = true;
@@ -6609,7 +6626,12 @@
 			on:cancel={() => resolveBrowserInteraction(interaction, false)}
 		>
 			<div class="text-sm text-base-500">
-				{#if interaction.blankQuestion}
+				{#if interaction.conversionQuestion}
+					<p class="font-medium text-base-800 dark:text-base-100">Ask Files to show audio conversion options?</p>
+					<p class="mt-2 text-base-700 dark:text-base-200">
+						Desktop will ask you to confirm the recording and format. You decide whether to convert and save a copy in Files.
+					</p>
+				{:else if interaction.blankQuestion}
 					<p class="font-medium text-base-800 dark:text-base-100">{interaction.blankQuestion}</p>
 					<p class="mt-2 text-base-700 dark:text-base-200">
 						Desktop will ask for confirmation before opening it. No file will be saved.

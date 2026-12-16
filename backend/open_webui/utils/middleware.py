@@ -2432,7 +2432,8 @@ async def complete_conversion(form_data, metadata, caller, batches, finish, *, s
             # Bind this one to the original browser session, like the list.
             if event['type'] != 'confirmation' or not await fn.conversion_current():
                 return False
-            event['data'].update(session_id=metadata['session_id'], timeout_ms=60000)
+            event['data'].update(session_id=metadata['session_id'], timeout_ms=60000,
+                                 conversion=fn.conversion_envelope.copy())
             return await caller(event)
 
         _, result, _, _ = await execute_tool_call(form_data, metadata, approve, call)

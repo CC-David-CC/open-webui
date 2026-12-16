@@ -138,8 +138,8 @@ function blankOffers(host, scope) {
   };
 }
 
-// Remember the eligible index privately. The ordinary renderer relays this
-// list intact. Older wrappers never advertise withdrawal support.
+// A regular inspection can establish a Files page. Only the renderer with
+// a live conversion offer may pass it to the conversion dispatcher.
 export function conversionCommands(dispatch) {
   const offers = new Map(), reserved = new Map();
   return async (action,request,context) => {
@@ -160,6 +160,7 @@ export function conversionCommands(dispatch) {
           !result.convertOffers.every(row=>row?.index===index) || reserved.has(result.id)) return null;
       if (reserved.size>=64) reserved.delete(reserved.keys().next().value);
       reserved.set(result.id,index);
+      if (context.conversionRenderer!==turn) return result;
       if (offers.size>=32) offers.values().next().value.stop.abort();
       const stop=new AbortController();
       const pending=AbortSignal.any([signal,stop.signal]);
@@ -178,7 +179,7 @@ export function conversionCommands(dispatch) {
       // No conversionConsent here. Desktop rejects conversion without it.
       return action==='execute' ? dispatch(action,request,context) : null;
     }
-    if (entry.thread!==thread || entry.version!==version || entry.turn!==turn ||
+    if (context.conversionRenderer!==turn || entry.thread!==thread || entry.version!==version || entry.turn!==turn ||
         request.turn!==turn || entry.pending.aborted) return null;
     if (action==='cancel-convert') {
       if (Object.keys(request).length===3) entry.stop.abort();
@@ -269,10 +270,11 @@ export function mount(host) {
       } else if (launched && event.data?.type === 'webos:direct-command') {
         void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' &&
-          (event.ports.length === 1 || event.data.action === 'cancel-blank')) {
+          (event.ports.length === 1 || ['cancel-blank','cancel-convert'].includes(event.data.action))) {
         const port = event.ports[0];
         const signal=AbortSignal.any([host.signal,approvals.signal]);
-        const context={thread:event.data.thread,version:epoch,signal,turn:event.data.request?.turn};
+        const context={thread:event.data.thread,version:epoch,signal,turn:event.data.request?.turn,
+          conversionRenderer:event.data.conversionRenderer};
         const {action,request} = event.data;
         const pending = event.data.blank || request?.explicitBlank || action === 'cancel-blank'
           ? blank(event.data,context) : Promise.resolve().then(()=>commands(action,request,context));

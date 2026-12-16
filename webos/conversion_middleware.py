@@ -36,6 +36,8 @@ async def exercise(stream, case):
 
     async def caller(event):
         data = event['data']
+        assert data['conversion']==dict(version=1, message=metadata['message_id'], chat=metadata['chat_id'],
+                                        turn=bound.setdefault('turn',data['conversion']['turn']))
         if event['type']=='confirmation':
             assert data['session_id']=='tab'
             assert data['tool_call']['name']==name and data['tool_call']['arguments']==args
@@ -52,7 +54,9 @@ async def exercise(stream, case):
         req = data['request']
         assert data['session_id']=='tab' and req['turn']==bound.setdefault('turn',req['turn'])
         if action=='list':
-            return dict(listing,conversionWrapper=None) if case=='old' else listing
+            if case=='old-renderer':
+                return listing
+            return dict(listing,conversionRenderer=req['turn'],conversionWrapper=None if case=='old' else 1)
         assert req['id']==key and req['index']==0
         if action=='cancel-convert':
             assert set(req)=={'id','index','turn'}
@@ -117,7 +121,7 @@ async def exercise(stream, case):
         stored['childrenIds'].pop()
         ready=await prepare(metadata,form,user,{})
         assert not await prepare(metadata,form,user,{}) and events==['list']
-        if case=='old':
+        if case in ('old','old-renderer'):
             assert not ready
             return
         wire=json.dumps({k:v for k,v in ready.items() if k!='metadata'})
@@ -208,7 +212,7 @@ async def check_boundaries():
 async def check():
     await check_boundaries()
     for stream in (False,True):
-        for case in ('ask','full','old','deny','stale','reply','stop-native','stop','lost','late','private','reserved',
+        for case in ('ask','full','old','old-renderer','deny','stale','reply','stop-native','stop','lost','late','private','reserved',
                      'duplicate','two','revision','length','recovered'):
             await exercise(stream,case)
         print('PASS', 'SSE' if stream else 'JSON', 'conversion approval, Stop, replay, stale, invalid calls and privacy')

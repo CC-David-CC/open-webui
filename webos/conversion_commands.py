@@ -58,7 +58,10 @@ async def main():
         assert data['session_id']=='tab'
         calls.append(data)
         if data['action']=='list':
-            return snapshot
+            if 'conversion' not in data:
+                return snapshot
+            assert data['conversion']==dict(version=1,turn=data['request']['turn'],chat=grant[2],message=grant[4])
+            return dict(snapshot,conversionRenderer=data['request']['turn']) if renderer else snapshot
         if data['action']=='cancel-convert':
             return None
         assert data['action']=='execute'
@@ -85,6 +88,12 @@ async def main():
         assert not await w.open_commands(caller,sid,conversion=grant)
     assert not await w.open_commands(caller,'tab',conversion=grant,confirm=True)
     assert not calls
+    renderer=False
+    assert not await w.open_commands(caller,'tab',conversion=grant)
+    snapshot['conversionRenderer']='0'*32
+    assert not await w.open_commands(caller,'tab',conversion=grant)
+    snapshot=deepcopy(listing)
+    renderer=True
     for field in ('conversionConsent','conversionWrapper','convertOffers'):
         snapshot.pop(field)
         assert not await w.open_commands(caller,'tab',conversion=grant)

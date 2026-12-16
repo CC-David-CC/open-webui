@@ -875,9 +875,13 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
         return await BlankOffer(caller, permit, blank).list(catalog) if permit else {}
 
     turn = secrets.token_hex(16)
+    envelope = dict(version=1, turn=turn, chat=conversion[2], message=conversion[4]) if conversion else None
+
     async def rpc(action, request=None):
         request = dict(request or {}, turn=turn)
         data = dict(session_id=session_id, origin=os.environ['WEBOS_PARENT_ORIGIN'], action=action, request=request)
+        if envelope:
+            data['conversion'] = envelope.copy()
         try:
             async with asyncio.timeout(1 if action == 'cancel-convert' else 2 if action == 'list' else 35):
                 return await caller({'type': 'webos:commands', 'data': data})
@@ -895,6 +899,9 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
     if not isinstance(commands, list) or not commands or len(commands) > 4096:
         return {}
     if conversion is not None:
+        snapshot = dict(snapshot)
+        if snapshot.pop('conversionRenderer', None) != turn:
+            return {}
         offer = conversion_offer(snapshot,conversion[0])
         if not offer:
             return {}
@@ -925,6 +932,7 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
                 return files_json({'error':NO_CONVERSION})
             return files_json(files_result('review-convert',expected,reply))
         prepare.conversion_args = expected.copy()
+        prepare.conversion_envelope = envelope.copy()
         return {name:tool(name,description,_conversion_schema(),prepare)}
 
     commands = list(commands)
