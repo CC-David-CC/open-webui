@@ -100,7 +100,8 @@ export function mount(host) {
       if (signal.aborted || !thread || version!==epoch || thread!==(await selected()).thread || !valid()) return null;
       const policy=await ctx.files.request('assistant-tools',{resource:'open-webui',thread});
       if (!policy?.revision || thread!==(await selected()).thread || version!==epoch || signal.aborted || !valid()) return null;
-      return {...policy,key:JSON.stringify([thread,version,policy.revision,turn])};
+      return {...policy,key:JSON.stringify([thread,version,policy.revision,turn]),
+        fileScopeKey:JSON.stringify([thread,version,policy.revision])};
     };
     // Legacy desktops still enforce the same thread and permission checks.
     const commands = host.assistantCommands ? host.assistantCommands(scope) :
