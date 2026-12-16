@@ -205,8 +205,14 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None):
     if not isinstance(commands, list) or not commands or len(commands) > 4096:
         return {}
     commands = list(commands)
+    # Legacy Desktop tabs can switch documents inside the approved window.
+    # Filter before publishing the direct or paged catalog. Do not renumber.
+    version = snapshot.get('documentConsent')
+    bound_editors = type(version) is int and version == 1
     names = {}
     for index, c in enumerate(commands):
+        if not bound_editors and isinstance(c, dict) and c.get('appId') in ('document-editor', 'spreadsheet', 'text'):
+            continue
         if not isinstance(c, dict) or not all(isinstance(c.get(k), str) for k in ('appId','windowId','id','description')):
             return {}
         if not isinstance(c.get('parameters'), dict):

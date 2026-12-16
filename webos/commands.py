@@ -99,14 +99,65 @@ async def check_stream_boundary():
     print('PASS streamed text, mixed and forced tools, aliases, native calls and cancellation replay')
 
 
+async def check_document_consent():
+    ordinary = [('calculator','calculate'),('weather','forecast'),('files','inspect-folder')]
+    guarded = [('document-editor','inspect'),('spreadsheet','read-cell'),('text','inspect-document')]
+    snapshot, calls = {}, []
+    def descriptor(pair, index):
+        app, command = pair
+        properties = {'query':dict(type='string')} if app == 'files' else {}
+        return dict(appId=app,windowId=str(index+1),id=command,description='Action',
+                    parameters=dict(type='object',properties=properties))
+    async def browser(event):
+        data = event['data']
+        if data['action']=='list':
+            return json.loads(json.dumps(snapshot))
+        calls.append(data['request']['index'])
+        return {'ok':True}
+    for paged in (False, True):
+        specs = [*guarded,*ordinary] + ([('drawing',f'action-{i}') for i in range(9)] if paged else [])
+        rows = [descriptor(pair,i) for i,pair in enumerate(specs)]
+        for marker in ({}, *(dict(documentConsent=x) for x in [True,False,1.0,None,'1',[],{},0,2,-1,1]), {}):
+            snapshot = dict(id='listing',commands=rows,**marker)
+            value = marker.get('documentConsent')
+            eligible = type(value) is int and value==1
+            catalog = []
+            tools = await open_commands(browser,'session',catalog=catalog)
+            expected = specs if eligible else specs[len(guarded):]
+            assert [(app,command) for _,app,command,_ in catalog]==expected
+            assert 'documentConsent' not in repr(catalog) and 'documentConsent' not in repr(tools)
+            if paged:
+                assert set(tools)=={'webos_commands','webos_execute'}
+                discover,execute = [tools[name]['callable'] for name in ('webos_commands','webos_execute')]
+                all_names = set()
+                for offset in range(0,len(expected),6):
+                    page = json.loads(await discover(offset=offset))
+                    assert page['total']==len(expected)
+                    all_names.update(entry['name'] for entry in page['commands'])
+                assert all_names=={name for name,*_ in catalog}
+                if not eligible:
+                    count = len(calls)
+                    assert 'error' in json.loads(await execute('webos_spreadsheet_read_cell',{}))
+                    assert len(calls)==count
+                await execute('webos_calculator_calculate',{'expression':'2+2'})
+            else:
+                assert set(tools)=={name for name,*_ in catalog}
+                await tools['webos_calculator_calculate']['callable'](expression='2+2')
+            assert calls[-1]==3
+    snapshot = dict(id='old',commands=rows[:3])
+    assert not await open_commands(browser,'session')
+    print('PASS per-turn document consent capability, mixed direct and paged command indexes')
+
+
 async def test():
     check_prose_recovery()
     await check_stream_boundary()
     os.environ['WEBOS_PARENT_ORIGIN'] = 'http://127.0.0.1:5174'
+    await check_document_consent()
     commands = []
     calls = []
     response = dict(ok=True)
-    offer = {}
+    offer = dict(documentConsent=1)
 
     async def browser(event):
         data = event['data']
