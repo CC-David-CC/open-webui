@@ -145,7 +145,8 @@ def conversion_offer(snapshot, target):
     """Only the browser knows the listing. Validate its private commitment before offering any tool."""
     if (not isinstance(target, tuple) or len(target) != 2 or not _conversion_path(*target)
             or not isinstance(snapshot, dict) or type(snapshot.get('conversionConsent')) is not int
-            or set(snapshot) - {'id','commands','conversionConsent','convertOffers','reviewOffer','documentConsent'}
+            or set(snapshot) - {'id','commands','conversionConsent','conversionWrapper','convertOffers','reviewOffer','documentConsent'}
+            or type(snapshot.get('conversionWrapper')) is not int or snapshot['conversionWrapper'] != 1
             or snapshot['conversionConsent'] != 1 or not isinstance(snapshot.get('id'), str)
             or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', snapshot['id'])):
         return None
@@ -329,6 +330,28 @@ def _fresh_message(metadata, stored):
     return msg
 
 
+_conversion_seen = {}
+
+
+def reserve_conversion(user, chat, message):
+    # Called on the event loop before the first socket list. Keep no path
+    # or content in the bounded replay guard.
+    key = (user, chat, message)
+    now = time.monotonic()
+    while _conversion_seen and _conversion_seen[next(iter(_conversion_seen))] <= now:
+        del _conversion_seen[next(iter(_conversion_seen))]
+    if key in _conversion_seen or len(_conversion_seen) >= 8192:
+        return False
+    _conversion_seen[key] = now + 7200
+    return True
+
+
+def direct_conversion(metadata):
+    msg = metadata.get('user_message')
+    return (isinstance(msg, dict) and msg.get('role') == 'user'
+            and requested_conversion(msg.get('content')) is not None)
+
+
 def conversion_request(metadata, stored):
     if not isinstance(metadata,dict) or not isinstance(metadata.get('params',{}),dict):
         return None
@@ -486,7 +509,8 @@ def blank_usage(packet):
 class BlankStream:
     """Hold only a single native choice. Never stage provider output as chat history."""
 
-    def __init__(self):
+    def __init__(self, *, max_arguments=128):
+        self.max_arguments = max_arguments
         self.protocol = self.finish = self.call_id = None
         self.response_id = None
         self.name = self.arguments = ''
@@ -582,7 +606,7 @@ class BlankStream:
                 self.name += function['name']
             if function.get('arguments') is not None:
                 self.arguments += function['arguments']
-            if len(self.name) > 64 or len(self.arguments) > 128:
+            if len(self.name) > 64 or len(self.arguments) > self.max_arguments:
                 raise ValueError()
         self.finish = choice.get('finish_reason')
 
@@ -613,7 +637,7 @@ class BlankStream:
                     raise ValueError()
                 self.arguments = packet['arguments']
                 self.arguments_done = True
-            if not isinstance(self.arguments, str) or len(self.arguments) > 128:
+            if not isinstance(self.arguments, str) or len(self.arguments) > self.max_arguments:
                 raise ValueError()
             return
         if event in ('response.output_item.added', 'response.output_item.done'):
@@ -634,7 +658,7 @@ class BlankStream:
                 self.name = item.get('name', '')
                 self.arguments = item.get('arguments', '')
                 if (not isinstance(self.name, str) or len(self.name) > 64
-                        or not isinstance(self.arguments, str) or len(self.arguments) > 128):
+                        or not isinstance(self.arguments, str) or len(self.arguments) > self.max_arguments):
                     raise ValueError()
             else:
                 if self.output_index is not None and self.output_index != packet['output_index']:
@@ -676,7 +700,7 @@ class BlankStream:
                 or self.item_id and self.item_id != item_id or self.name and self.name != item['name']
                 or (self.arguments or self.arguments_done) and self.arguments != item['arguments']
                 or not isinstance(item['name'], str) or not isinstance(item['arguments'], str)
-                or len(item['name']) > 64 or len(item['arguments']) > 128):
+                or len(item['name']) > 64 or len(item['arguments']) > self.max_arguments):
             raise ValueError()
         self.item_id = item_id
         return identifier, item['name'], item['arguments']
@@ -900,6 +924,7 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
             if time.monotonic() >= expires:
                 return files_json({'error':NO_CONVERSION})
             return files_json(files_result('review-convert',expected,reply))
+        prepare.conversion_args = expected.copy()
         return {name:tool(name,description,_conversion_schema(),prepare)}
 
     commands = list(commands)

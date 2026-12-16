@@ -2348,6 +2348,125 @@ def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     return sanitized
 
 
+async def prepare_conversion_payload(metadata, form_data, user, model):
+    """Isolate this saved foreground turn from retrieval, other tools and replay."""
+    from open_webui.utils.webos_commands import (
+        CONVERSION_GUIDANCE, conversion_request, open_commands, reserve_conversion,
+    )
+
+    chat_id = metadata.get('chat_id')
+    mid = metadata.get('user_message_id')
+    if (not is_saved_chat_id(chat_id) or metadata.get('user_id') != user.id or not mid
+            or model.get('agent') or model.get('owned_by') == 'router'
+            or type(form_data.get('stream', False)) is not bool or form_data.get('files')
+            or form_data.get('tools') is not None or form_data.get('tool_choice') not in (None, 'auto')
+            or form_data.get('regeneration_prompt') or form_data.get('machine_id')):
+        return None
+
+    async def selected():
+        chat = await Chats.get_chat_metadata_by_id(chat_id)
+        if (not chat or chat.user_id != user.id or metadata.get('user_id') != user.id
+                or (chat.meta or {}).get('internal') or chat.current_message_id != metadata.get('message_id')):
+            return None
+        stored = await Chats.get_message_by_id_and_message_id(chat_id, mid)
+        # A regeneration or parallel response attached to this user message
+        # does not inherit a previously listed Files window.
+        if not stored or stored.get('childrenIds') != [chat.current_message_id]:
+            return None
+        return conversion_request(metadata, stored)
+
+    grant = await selected()
+    if not grant or not reserve_conversion(user.id, chat_id, mid):
+        return None
+    emitter, caller = await get_event_emitter_and_caller(dict(metadata))
+    if not callable(emitter) or not callable(caller):
+        return None
+
+    async def current():
+        return await selected() == grant
+
+    async def guarded(event):
+        if event['data']['action'] == 'cancel-convert':
+            return await caller(event)
+        if await current():
+            result = await caller(event)
+            if await current():
+                return result
+
+    tools = await open_commands(guarded, grant[1], conversion=grant)
+    if not tools:
+        return None
+    entry = tools['webos_files_review_convert']
+    entry['callable'].conversion_current = current
+    stream = form_data.get('stream', False)
+    metadata.update(tools=tools, webos_conversion=True, webos_conversion_stream=stream, initial_output=[])
+    return dict(model=form_data['model'], stream=stream, metadata=metadata, parallel_tool_calls=False,
+                messages=[dict(role='system', content=CONVERSION_GUIDANCE),
+                          dict(role='user', content=metadata['user_message']['content'])],
+                tools=[dict(type='function', function=entry['spec'])])
+
+
+async def complete_conversion(form_data, metadata, caller, batches, finish, *, stream):
+    """Never repair arguments, resume approval or publish model-supplied success."""
+    from open_webui.utils.webos_commands import BlankStream, NO_CONVERSION, valid_file_args
+
+    name = 'webos_files_review_convert'
+    tools = metadata.get('tools') or {}
+    if (not caller or metadata.get('webos_conversion_stream') is not stream
+            or set(tools) != {name} or tools[name].get('type') != 'webos'
+            or finish not in ('tool_calls', 'completed') or len(batches) != 1 or len(batches[0]) != 1):
+        return NO_CONVERSION
+    fn = tools[name]['callable']
+    if getattr(fn, 'conversion_spent', False):
+        return NO_CONVERSION
+    fn.conversion_spent = True
+    try:
+        body = batches[0][0]['function']
+        args = BlankStream.decode(body['arguments'])
+        if (body['name'] != name or not valid_file_args('review-convert', args)
+                or args != fn.conversion_args or not await fn.conversion_current()):
+            return NO_CONVERSION
+        call = dict(name=name, call_id=output_id('fc'), arguments=body['arguments'])
+        async def approve(event):
+            # The generic socket confirmation may resume in another tab.
+            # Bind this one to the original browser session, like the list.
+            if event['type'] != 'confirmation' or not await fn.conversion_current():
+                return False
+            event['data'].update(session_id=metadata['session_id'], timeout_ms=60000)
+            return await caller(event)
+
+        _, result, _, _ = await execute_tool_call(form_data, metadata, approve, call)
+        if BlankStream.decode(result) == {'status': 'prepared'} and await fn.conversion_current():
+            return 'Conversion options are ready in Files. Choose Convert, then Save new copy. Nothing was saved.'
+    except Exception:
+        pass
+    return NO_CONVERSION
+
+
+async def nonstream_conversion(data, ctx):
+    from open_webui.utils.webos_commands import BlankStream, NO_CONVERSION
+
+    if not ctx.get('event_emitter'):
+        return NO_CONVERSION
+    try:
+        choice, = data['choices']
+        if ('output' in data or 'delta' in choice or choice['message']['role'] != 'assistant'
+                or choice['message']['tool_calls'][0]['type'] != 'function'):
+            return NO_CONVERSION
+        packet = dict(data)
+        item = dict(choice)
+        item['delta'] = item.pop('message')
+        packet['choices'] = [item]
+        pending = BlankStream(max_arguments=8192)
+        pending.accept(packet)
+        pending.done = True
+        finish, calls = pending.complete()
+    except (KeyError, ValueError, IndexError, TypeError):
+        return NO_CONVERSION
+    return await complete_conversion(ctx['form_data'], ctx['metadata'], ctx.get('event_caller'),
+                                     [calls], finish, stream=False)
+
+
 async def prepare_blank_commands(metadata, form_data, user, model):
     """Return None for ordinary chats, {} to finish locally, or one scoped offer."""
     from open_webui.utils.webos_commands import blank_enabled, blank_request, direct_blank, open_commands
@@ -2427,6 +2546,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
     browser_catalog = []
     blank = None
     metadata.pop('webos_blank', None)
+    metadata.pop('webos_conversion', None)
+    metadata.pop('webos_conversion_stream', None)
     webos_turn = (
         os.getenv('WEBOS_SESSION_EXCHANGE') and metadata.get('session_id') and payload_tools is None
         and not metadata.get('automation_id') and not str(metadata['session_id']).startswith('automation:')
@@ -3669,9 +3790,10 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
     requires_approval = await requires_tool_approval(form_data, metadata, tool_call, tool, params)
     if (
         requires_approval
-        # A blank offer is bound to the live dispatcher and cannot be
+        # A scoped offer is bound to the live dispatcher and cannot be
         # resumed. Use the existing synchronous approval check below.
-        and not (metadata.get('webos_blank') is True and tool_type == 'webos')
+        and not ((metadata.get('webos_blank') is True or metadata.get('webos_conversion') is True)
+                 and tool_type == 'webos')
         and is_saved_chat_id(metadata.get('chat_id'))
         and (metadata.get('message_id') or metadata.get('assistant_message_id'))
         and metadata.get('params', {}).get('function_calling') != 'legacy'
@@ -4535,7 +4657,15 @@ async def non_streaming_chat_response_handler(response, ctx):
     event_emitter = ctx['event_emitter']
 
     response, response_data = get_response_data(response)
-    if metadata.get('webos_blank') is True:
+    if metadata.get('webos_conversion') is True:
+        from open_webui.utils.webos_commands import blank_usage
+        data = response_data if isinstance(response_data, dict) else {}
+        text = await nonstream_conversion(data, ctx)
+        response_data = dict(usage=blank_usage(data), choices=[dict(
+            index=0, finish_reason='stop', message=dict(role='assistant', content=text))])
+        response = (JSONResponse(response_data, status_code=response.status_code, background=response.background)
+                    if isinstance(response, JSONResponse) else response_data)
+    elif metadata.get('webos_blank') is True:
         # A provider fallback cannot complete the live structured stream.
         from open_webui.utils.webos_commands import NO_BLANK, blank_usage
         data = response_data if isinstance(response_data, dict) else {}
@@ -4800,7 +4930,7 @@ async def streaming_chat_response_handler(response, ctx):
     )
 
     # Standard streaming response handler
-    if metadata.get('webos_blank') is True and not event_emitter:
+    if (metadata.get('webos_blank') is True or metadata.get('webos_conversion') is True) and not event_emitter:
         # The generic no-socket fallback forwards raw SSE. Drain for usage
         # without enabling a tool or returning the provider's text.
         from open_webui.utils.webos_commands import release_blank
@@ -5515,11 +5645,12 @@ async def streaming_chat_response_handler(response, ctx):
 
                     filter_extra_params = {'__body__': current_form_data, **extra_params} if filter_functions else None
 
-                    if metadata.get('webos_blank') is True:
+                    converting = metadata.get('webos_conversion') is True
+                    if metadata.get('webos_blank') is True or converting:
                         # Never put the provider's text, reasoning, actions or
                         # errors in output, including the cancellation snapshot.
-                        from open_webui.utils.webos_commands import NO_BLANK, BlankStream, blank_usage
-                        pending = BlankStream()
+                        from open_webui.utils.webos_commands import NO_BLANK, NO_CONVERSION, BlankStream, blank_usage
+                        pending = BlankStream(max_arguments=8192 if converting else 128)
                         async for packet in read_lines():
                             try:
                                 if isinstance(packet, bytes):
@@ -5559,7 +5690,7 @@ async def streaming_chat_response_handler(response, ctx):
                             usage = {**(usage or {}), 'incomplete': True}
                             # The renderer displays errors in place of text.
                             # Keep the same manual recovery available there.
-                            await emit_message_error(NO_BLANK)
+                            await emit_message_error(NO_CONVERSION if converting else NO_BLANK)
                         return normalize_usage(current_usage)
 
                     async for line in read_lines():
@@ -6508,7 +6639,19 @@ async def streaming_chat_response_handler(response, ctx):
                             }
                         )
 
-                if metadata.get('webos_blank') is True:
+                if metadata.get('webos_conversion') is True:
+                    from open_webui.utils.webos_commands import NO_CONVERSION
+                    text = NO_CONVERSION
+                    if not final_answer_requested and (max_tool_call_iterations is None or max_tool_call_iterations > 0):
+                        text = await complete_conversion(form_data, metadata, event_caller, tool_calls,
+                                                         finish_reason, stream=True)
+                    tool_calls.clear()
+                    output[:] = [dict(type='message', id=output_id('msg'), status='completed', role='assistant',
+                                      content=[dict(type='output_text', text=text)])]
+                    content_parts[:] = [get_output_text(output)]
+                    await emit_output()
+
+                elif metadata.get('webos_blank') is True:
                     from open_webui.utils.webos_commands import approve_blank_batch, blank_message
                     blank_tools = metadata.get('tools') or {}
                     admitted = approve_blank_batch(blank_tools, tool_calls, finish_reason)
@@ -7384,7 +7527,7 @@ async def process_chat_response(response, ctx):
         return await non_streaming_chat_response_handler(response, ctx)
 
     # Non standard response
-    if ctx['metadata'].get('webos_blank') is not True and not any(
+    if ctx['metadata'].get('webos_blank') is not True and ctx['metadata'].get('webos_conversion') is not True and not any(
         content_type in response.headers['Content-Type']
         for content_type in ['text/event-stream', 'application/x-ndjson']
     ):

@@ -32,7 +32,7 @@ prior = [dict(appId='calculator',id='calculate',windowId=str(i),parameters=dict(
               description='calculator') for i in range(12)]
 command = dict(appId='files',id='review-convert',windowId='1',description='PRIVATE',
                parameters=w._conversion_schema())
-listing = dict(id=key,commands=prior+[command],conversionConsent=1,
+listing = dict(id=key,commands=prior+[command],conversionConsent=1,conversionWrapper=1,
                convertOffers=[dict(index=len(prior),revision=12,digest=digest)])
 
 for invalid in ('Do not convert a.wav to flac', 'convert http://a/b.flac to wav', 'convert a.wav to wav',
@@ -85,10 +85,22 @@ async def main():
         assert not await w.open_commands(caller,sid,conversion=grant)
     assert not await w.open_commands(caller,'tab',conversion=grant,confirm=True)
     assert not calls
-    for field in ('conversionConsent','convertOffers'):
+    for field in ('conversionConsent','conversionWrapper','convertOffers'):
         snapshot.pop(field)
         assert not await w.open_commands(caller,'tab',conversion=grant)
         snapshot=deepcopy(listing)
+    # Conversion is hidden on ordinary turns without renumbering other offers.
+    snapshot.update(documentConsent=1, commands=[
+        dict(command,id='inspect-folder',parameters=dict(type='object',properties={'query':{}})), command,
+        prior[0], dict(prior[0],appId='text',id='inspect-document'),
+        dict(prior[0],appId='spreadsheet',id='new-blank')],convertOffers=[dict(offer,index=1)])
+    tools=await w.open_commands(caller,'tab')
+    assert set(tools)=={'webos_files_inspect_folder','webos_calculator_calculate','webos_text_inspect_document'}
+    for label,index in [('webos_files_inspect_folder',0),('webos_calculator_calculate',2),
+                        ('webos_text_inspect_document',3)]:
+        await tools[label]['callable']()
+        assert calls[-1]['request']['index']==index
+    snapshot=deepcopy(listing)
     # Generic direct and paged discovery must never bypass the fresh-message gate.
     for length in (0,len(prior)):
         snapshot['commands']=prior[:length]+[command]

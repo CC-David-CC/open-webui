@@ -1674,16 +1674,17 @@ async def generate_chat_completion(
         )
 
         if (r.status >= 400 and webos_session.EXCHANGE and isinstance(metadata, dict)
-                and metadata.get('webos_blank') is True):
+                and (metadata.get('webos_blank') is True or metadata.get('webos_conversion') is True)):
             # A provider may echo the prompt or fabricate an action receipt in
             # either a JSON or an SSE error. Report status without its body.
-            from open_webui.utils.webos_commands import NO_BLANK
+            from open_webui.utils.webos_commands import NO_BLANK, NO_CONVERSION
 
             await publish_model_provider_request_failed(
                 request, actor=user, provider='openai-compatible', base_url=url,
                 status=r.status, requested_model=requested_model,
             )
-            return JSONResponse(status_code=r.status, content={'detail': NO_BLANK})
+            failure = NO_CONVERSION if metadata.get('webos_conversion') is True else NO_BLANK
+            return JSONResponse(status_code=r.status, content={'detail': failure})
 
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):

@@ -13,7 +13,7 @@ export function desktopCommands(registry, valid, confirm, scope) {
     if (action === 'list') {
       const policy = scope ? await scope(context) : null;
       if (!valid() || (scope && !policy?.key)) return null;
-      const commands = registry.list().filter(c=>permitted(c,policy));
+      const commands = registry.list().filter(c=>c.id!=='review-convert' && permitted(c,policy));
       if (!commands.length) return null;
       const id = crypto.randomUUID();
       if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value);
@@ -138,6 +138,75 @@ function blankOffers(host, scope) {
   };
 }
 
+// Remember the eligible index privately. The ordinary renderer relays this
+// list intact. Older wrappers never advertise withdrawal support.
+export function conversionCommands(dispatch) {
+  const offers = new Map(), reserved = new Map();
+  return async (action,request,context) => {
+    const {thread,version,signal,turn}=context;
+    if (signal.aborted) return null;
+    if (action==='list') {
+      const eligible=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(thread) &&
+        request?.turn===turn && /^[0-9a-f]{32}$/.test(turn);
+      const result=await dispatch(action,request,eligible ? {...context,conversionConsent:1} : context);
+      if (signal.aborted) return null;
+      if (!Array.isArray(result?.commands)) return result;
+      const indexes=result.commands.flatMap((c,i)=>c.id==='review-convert'?[i]:[]);
+      if (!indexes.length) return result;
+      const index=indexes[0], command=result.commands[index];
+      if (!eligible || indexes.length!==1 || command.appId!=='files' || !command.windowId || command.windowId==='new' ||
+          typeof result.id!=='string' || !result.id || result.conversionConsent!==1 ||
+          !Array.isArray(result.convertOffers) || !result.convertOffers.length || result.convertOffers.length>50 ||
+          !result.convertOffers.every(row=>row?.index===index) || reserved.has(result.id)) return null;
+      if (reserved.size>=64) reserved.delete(reserved.keys().next().value);
+      reserved.set(result.id,index);
+      if (offers.size>=32) offers.values().next().value.stop.abort();
+      const stop=new AbortController();
+      const pending=AbortSignal.any([signal,stop.signal]);
+      const timer=setTimeout(()=>stop.abort(),120000);
+      pending.addEventListener('abort',()=>{
+        clearTimeout(timer);
+        offers.delete(result.id);
+      },{once:true});
+      offers.set(result.id,{thread,version,turn,index,stop,pending,sent:false,
+        rows:result.convertOffers.map(({revision,digest})=>({revision,digest}))});
+      return {...result,conversionWrapper:1};
+    }
+    const entry=offers.get(request?.id);
+    if (!entry || request.index!==entry.index) {
+      if (request && reserved.has(request.id) && request.index===reserved.get(request.id)) return null;
+      // No conversionConsent here. Desktop rejects conversion without it.
+      return action==='execute' ? dispatch(action,request,context) : null;
+    }
+    if (entry.thread!==thread || entry.version!==version || entry.turn!==turn ||
+        request.turn!==turn || entry.pending.aborted) return null;
+    if (action==='cancel-convert') {
+      if (Object.keys(request).length===3) entry.stop.abort();
+      return null;
+    }
+    if (action!=='execute' || entry.sent || Object.keys(request).length!==4 ||
+        !request.args || typeof request.args!=='object' || Array.isArray(request.args)) return null;
+    entry.sent=true;
+    const timer=setTimeout(()=>entry.stop.abort(),28000);
+    try {
+      const {path,revision,format}=request.args;
+      if (Object.keys(request.args).length!==3 || typeof path!=='string' || path.length>2048 ||
+          !Number.isSafeInteger(revision) || revision<0 ||
+          !(format==='flac' && /[.]wav$/i.test(path) || format==='wav' && /[.]flac$/i.test(path))) return null;
+      const bytes=new TextEncoder().encode(request.id+'\0'+path);
+      const hash=await crypto.subtle.digest('SHA-256',bytes);
+      const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+      if (entry.pending.aborted || entry.rows.filter(row=>row.revision===revision && row.digest===digest).length!==1) return null;
+      const reply=await dispatch('execute',request,{...context,signal:entry.pending,conversionConsent:1});
+      return entry.pending.aborted ? null : reply;
+    } finally {
+      clearTimeout(timer);
+      // A prepared dialog belongs to Files, independently of chat lifetime.
+      entry.stop.abort();
+    }
+  };
+}
+
 // The app origin comes from the trusted launch service, never a URL parameter.
 export function mount(host) {
   const session = host.session();
@@ -173,7 +242,7 @@ export function mount(host) {
         fileScopeKey:JSON.stringify([thread,version,policy.revision])};
     };
     // Legacy desktops still enforce the same thread and permission checks.
-    const commands = host.assistantCommands ? host.assistantCommands(scope) :
+    const commands = host.assistantCommands ? conversionCommands(host.assistantCommands(scope)) :
       desktopCommands(window.codiDesktopCommands, valid,
         (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), scope);
     const blank = blankOffers(host, scope);
