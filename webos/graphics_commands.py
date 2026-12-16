@@ -1,4 +1,5 @@
 """Offline guarded editor tests. No model, browser session, account or server."""
+import ast
 import asyncio
 import json
 import os
@@ -8,7 +9,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from blank_commands import commands, functions, tc
+from blank_commands import SOURCE, commands, functions, tc
 from open_webui.utils import webos_graphics as g
 
 MODEL = dict(format='codi.primitive-model/1', shape='box', width=40, depth=40, height=20,
@@ -20,6 +21,29 @@ SIZE = dict(width=640, height=480, dirty=False)
 def descriptor(app, cmd, win='1'):
     return dict(appId=app, windowId=win, id=cmd, parameters=g.SCHEMAS.get(cmd, {}),
                 description='PRIVATE' if app != 'calculator' else 'Calculate')
+
+
+def check_queue_boundary():
+    # Exercise the route's actual extraction and forwarding, including a
+    # conflicting browser metadata field. Only the route's local flag counts.
+    main = ast.parse((SOURCE.parent/'main.py').read_text())
+    assignment, = (n for n in ast.walk(main) if isinstance(n, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == 'queue' for t in n.targets))
+    call, = (n for n in ast.walk(main) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == 'process_chat_payload')
+    flag, = (kw.value for kw in call.keywords if kw.arg == 'queued')
+    assert isinstance(flag, ast.Name) and flag.id == 'queue'
+    middleware = ast.parse((SOURCE/'middleware.py').read_text())
+    forward, = (n for n in ast.walk(middleware) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name) and n.func.id == 'prepare_editor_review')
+    assert any(kw.arg == 'queued' and isinstance(kw.value, ast.Name) and kw.value.id == 'queued'
+               for kw in forward.keywords)
+    for expected in (True, False):
+        form = dict(queue=expected, metadata=dict(queued=not expected))
+        scope = dict(form_data=form)
+        exec(compile(ast.Module(body=[assignment], type_ignores=[]), 'main.py', 'exec'), scope)
+        assert 'queue' not in form and form['metadata']==dict(queued=not expected)
+        assert scope['queue'] is expected
 
 
 async def exercise(case, paged):
@@ -93,8 +117,18 @@ async def exercise(case, paged):
         prepare=scope['prepare_editor_review']
         for field in ('internal','subagent','automation_id','tool_approval_resume','assistant_message_id','files'):
             assert not await prepare(dict(meta,**{field:True}),NS(id=uid))
-        review=await prepare(meta,NS(id=uid))
-        assert review
+        if case=='queued':
+            # Chat.svelte strips pending status. The preceding reply just
+            # finished, so the server saved this as a fresh single reply.
+            message['meta']={}
+            stored['meta']={}
+            meta['queued']=False
+            review=await prepare(meta,NS(id=uid),queued=True)
+            assert review is None
+            scope['get_event_call'].assert_not_awaited()
+        else:
+            review=await prepare(meta,NS(id=uid))
+            assert review
         tools=await commands.open_commands(caller,'socket',catalog=catalog,review=None if case=='ordinary' else review)
         assert any(row[1]=='calculator' for row in catalog)
         direct={row[2]:row[0] for row in catalog if row[1]!='calculator'}
@@ -102,7 +136,7 @@ async def exercise(case, paged):
         if paged:
             page=await tools['webos_commands']['callable']()
             assert 'PRIVATE' not in page
-        if case in ('ordinary','legacy','renderer','wrapper','bad-schema','duplicate'):
+        if case in ('queued','ordinary','legacy','renderer','wrapper','bad-schema','duplicate'):
             assert not direct
             return
         assert set(direct)==set(g.SCHEMAS)
@@ -151,11 +185,12 @@ async def exercise(case, paged):
 
 
 async def main():
+    check_queue_boundary()
     for paged in (False,True):
-        for case in ('ordinary','legacy','renderer','wrapper','bad-schema','duplicate','success','stop','stop-ask',
+        for case in ('queued','ordinary','legacy','renderer','wrapper','bad-schema','duplicate','success','stop','stop-ask',
                      'expiry','mismatch','selected','socket','logout','leak','deny'):
             await asyncio.create_task(exercise(case,paged))
-        print('PASS', 'paged' if paged else 'direct','saved turn, typed approval, stale, Stop, legacy, mixed commands')
+        print('PASS', 'paged' if paged else 'direct','saved turn, queued fallback, typed approval, stale, Stop, legacy, mixed commands')
 
 
 if __name__=='__main__':

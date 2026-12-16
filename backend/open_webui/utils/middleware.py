@@ -2348,12 +2348,18 @@ def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     return sanitized
 
 
-async def prepare_editor_review(metadata, user):
+async def prepare_editor_review(metadata, user, *, queued=False):
     """Only a newly submitted signed-in foreground turn can list a guarded editor."""
     from open_webui.socket.main import get_user_id_from_session_pool
     from open_webui.utils import webos_session
     from open_webui.utils.webos_commands import _fresh_message
     from open_webui.utils.webos_graphics import Review
+
+    # queue_user_message can fall through to a saved reply if the previous
+    # run just ended. This server-local flag survives that race without
+    # trusting message metadata or passing a marker to the provider.
+    if queued:
+        return None
 
     grant = webos_session.current.get()
     msg = metadata.get('user_message')
@@ -2558,7 +2564,7 @@ async def prepare_blank_commands(metadata, form_data, user, model):
     return await open_commands(caller, metadata['session_id'], blank=blank)
 
 
-async def process_chat_payload(request, form_data, user, metadata, model, *, blank_commands=None):
+async def process_chat_payload(request, form_data, user, metadata, model, *, blank_commands=None, queued=False):
     # Ensure chat_id is always a string — external API clients may omit it.
     if not isinstance(metadata.get('chat_id'), str):
         metadata['chat_id'] = ''
@@ -3450,7 +3456,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
                 if (not webos_files and not regeneration_prompt and not model.get('agent')
                         and not inlet_filter_tools and form_data.get('tool_choice') in (None, 'auto')):
                     try:
-                        review = await prepare_editor_review(metadata, user)
+                        review = await prepare_editor_review(metadata, user, queued=queued)
                     except Exception:
                         review = None
                 commands = await open_commands(event_caller, metadata['session_id'], review=review,

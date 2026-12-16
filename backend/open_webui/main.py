@@ -1798,7 +1798,7 @@ async def chat_completion(
                     ctx = await build_chat_response_context(request, form_data, user, model, metadata, tasks, [])
                 if not conversion_requested:
                     form_data, metadata, events, paused = await process_chat_payload(
-                        request, form_data, user, metadata, model, blank_commands=blank_commands
+                        request, form_data, user, metadata, model, blank_commands=blank_commands, queued=queue
                     )
                     if paused:
                         return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
