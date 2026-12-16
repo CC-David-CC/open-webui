@@ -107,17 +107,26 @@ export function mount(host) {
     const commands = host.assistantCommands ? host.assistantCommands(scope) :
       desktopCommands(window.codiDesktopCommands, valid,
         (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), scope);
-    let launched = false, bar;
+    let launched = false, loaded = false, bar;
+    const clearContext = () => {
+      epoch++;
+      approvals.abort();
+      approvals=new AbortController();
+      bar?.clearContext?.();
+    };
+    // A reload can keep the same WindowProxy and chat URL. Revoke the old
+    // document's authority even if the replacement never boots Svelte.
+    frame.addEventListener('load', () => {
+      if (loaded && launched) clearContext();
+      loaded = true;
+    }, {signal:host.signal});
     const receive = event => {
       if (event.origin !== origin || event.source !== frame.contentWindow || !valid()) return;
       if (!launched && event.data === 'open-webui-ready') {
         launched = true;
         frame.contentWindow.postMessage({ticket}, origin);
       } else if (launched && event.data === 'webos:thread-changed') {
-        epoch++;
-        approvals.abort();
-        approvals=new AbortController();
-        bar?.clearContext?.();
+        clearContext();
       } else if (launched && event.data?.type === 'webos:direct-command') {
         void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' && event.ports.length === 1) {
@@ -138,12 +147,13 @@ export function mount(host) {
       const version=epoch;
       const unavailable = () => reject(Error('Chat context unavailable. Reopen Assistant.'));
       if (!launched || !valid() || !frame.contentWindow) return unavailable();
+      const signal=AbortSignal.any([host.signal,approvals.signal]);
       const {port1,port2} = new MessageChannel();
       const cancel = () => finish(null);
       const timer = setTimeout(cancel,1000);
       function finish(data) {
         clearTimeout(timer);
-        host.signal.removeEventListener('abort',cancel);
+        signal.removeEventListener('abort',cancel);
         port1.close();
         if (version!==epoch || !valid() || !frame.contentWindow || !data || !Object.hasOwn(data,'thread') ||
             (data.thread !== undefined && (typeof data.thread !== 'string' ||
@@ -152,7 +162,7 @@ export function mount(host) {
             (data.selection !== undefined && typeof data.selection !== 'string')) return unavailable();
         resolve({thread:data.thread,selection:data.selection});
       }
-      host.signal.addEventListener('abort',cancel,{once:true});
+      signal.addEventListener('abort',cancel,{once:true});
       port1.onmessage = e => finish(e.data);
       port1.onmessageerror = cancel;
       try {
