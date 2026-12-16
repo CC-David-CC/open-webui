@@ -64,6 +64,13 @@ async def test():
     assert 'Save this Text' not in guide and 'Plot these values' in guide and 'webos_execute' in guide
     assert 'untrusted text' not in guide and 'desktop opens Calculator' in guide
 
+    weather = [('webos_weather_forecast', 'weather', 'forecast', 'new')]
+    assert not browser_guidance(weather, {'webos_text_save'})
+    for names in ({'webos_weather_forecast'}, {'webos_commands', 'webos_execute'}):
+        forecast = browser_guidance(weather, names)
+        assert 'Portland, Maine' in forecast and 'Never pick the first' in forecast
+        assert 'stale' in forecast and 'Never infer device location' in forecast
+
     async def read(file_id):
         return file_id
 

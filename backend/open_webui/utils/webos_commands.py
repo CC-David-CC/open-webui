@@ -54,6 +54,12 @@ def browser_guidance(catalog, exposed):
     ]
     if paged:
         lines.append('Discover matching schemas with webos_commands, then use webos_execute with the returned name and arguments.')
+    if supports('weather', 'forecast'):
+        lines.append('Use Weather forecast for current or upcoming weather, for example {"city":"Portland, Maine"}. '
+                     'Keep the requested region. Ask for a city if missing. Never infer device location. '
+                     'Wait for approval. If choices are returned, ask which place and stop. Never pick the first. '
+                     'Summarize the verified place, time, conditions, temperatures and provider in plain language. '
+                     'Identify stale data clearly. If lookup fails, do not invent conditions.')
     if supports('calculator', 'calculate'):
         mode = ('The desktop opens Calculator for this operation.' if ('calculator', 'calculate', 'new') in available
                 else 'Use the existing Calculator window.')
@@ -149,7 +155,7 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None):
 
     apps = ', '.join(sorted({c['appId'] for c in commands}))
     return {
-        'webos_commands': tool('webos_commands', f'Find commands for open apps ({apps}). Returns six matching schemas.',
+        'webos_commands': tool('webos_commands', f'Find available desktop commands ({apps}). Returns six matching schemas.',
             dict(type='object', properties=dict(query=dict(type='string'),offset=dict(type='integer',minimum=0))), discover),
         'webos_execute': tool('webos_execute', 'Run a command from webos_commands using its exact name and arguments.',
             dict(type='object', properties=dict(name=dict(type='string'),args=dict(type='object')),

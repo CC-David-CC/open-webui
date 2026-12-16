@@ -38,21 +38,24 @@ previous-chat search, notes, memories, and calendars. Plain text chat uses
 the current conversation. The provider still meters actual input, cache
 loads and output. Changing the tool list can cause a fresh prompt evaluation.
 
-## Tools from open windows
+## Desktop tools
 
 The desktop provides `window.codiDesktopCommands`. On each interactive turn in an owned, saved chat
-the server asks the originating WebUI socket for its mounted commands.
+the server asks the originating WebUI socket for available commands from its desktop.
 The launcher accepts requests only from its own WebUI frame and origin.
 It keeps window and document bindings in the parent, checks the current
 session, and calls the registered handler. A closed window or replaced
 document invalidates that target. Browser tools start disabled. Assistant can
-enable Calculator for automatic use or offer other open app commands with
+enable Calculator for automatic use or offer other app commands with
 confirmation. The desktop checks the current conversation and permission
 revision before discovery, execution and delivery. Switching chats or revoking
 access invalidates the list and pending replies. Scheduled runs are excluded.
-For commands other than the permitted Calculator operation the desktop asks
-you to review the command, target window and arguments. Select Run to
-approve that invocation. Cancel leaves the target unchanged. The launcher
+Weather can open beside chat for a named city. The desktop shows the
+city and asks before opening Weather or contacting a forecast provider.
+Ambiguous cities require a choice. This command cannot read the device
+location or change a saved home. For other confirmed commands, review
+the target window and arguments and select Run. Cancel leaves the
+target unchanged. The launcher
 rechecks the session and target after approval.
 A registered command may change a document or perform a save. Existing
 application rules still apply. Minimized windows still count as open.
