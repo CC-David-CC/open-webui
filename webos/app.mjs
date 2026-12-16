@@ -95,14 +95,17 @@ export function mount(host) {
     frame.style.cssText = 'width:100%;height:100%;flex:1;min-height:0;border:0';
     frame.referrerPolicy = 'no-referrer';
     let epoch=0, approvals=new AbortController();
-    const commands = desktopCommands(window.codiDesktopCommands, valid,
-      (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), async context=>{
-        const {thread,version}=context;
-        if (!thread || version!==epoch || thread!==(await selected()).thread || !valid()) return null;
-        const policy=await ctx.files.request('assistant-tools',{resource:'open-webui',thread});
-        if (!policy?.revision || thread!==(await selected()).thread || version!==epoch || !valid()) return null;
-        return {...policy,key:JSON.stringify([thread,version,policy.revision])};
-      });
+    const scope = async ({thread, version, signal, turn}) => {
+      if (!/^[a-f0-9]{32}$/.test(turn)) return null;
+      if (signal.aborted || !thread || version!==epoch || thread!==(await selected()).thread || !valid()) return null;
+      const policy=await ctx.files.request('assistant-tools',{resource:'open-webui',thread});
+      if (!policy?.revision || thread!==(await selected()).thread || version!==epoch || signal.aborted || !valid()) return null;
+      return {...policy,key:JSON.stringify([thread,version,policy.revision,turn])};
+    };
+    // Legacy desktops still enforce the same thread and permission checks.
+    const commands = host.assistantCommands ? host.assistantCommands(scope) :
+      desktopCommands(window.codiDesktopCommands, valid,
+        (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), scope);
     let launched = false, bar;
     const receive = event => {
       if (event.origin !== origin || event.source !== frame.contentWindow || !valid()) return;
@@ -118,9 +121,10 @@ export function mount(host) {
         void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' && event.ports.length === 1) {
         const port = event.ports[0];
-        const context={thread:event.data.thread,version:epoch};
-        commands(event.data.action,event.data.request,context).catch(() => null)
-          .then(result => port.postMessage(valid() && context.version===epoch ? result : null))
+        const signal=AbortSignal.any([host.signal,approvals.signal]);
+        const context={thread:event.data.thread,version:epoch,signal,turn:event.data.request?.turn};
+        Promise.resolve().then(()=>commands(event.data.action,event.data.request,context)).catch(() => null)
+          .then(result => port.postMessage(valid() && !signal.aborted && context.version===epoch ? result : null))
           .finally(() => port.close());
       }
     };

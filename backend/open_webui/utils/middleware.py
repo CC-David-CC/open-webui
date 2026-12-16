@@ -2393,6 +2393,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     chat = await Chats.get_chat_metadata_by_id(chat_id) if is_saved_chat_id(chat_id) else None
     is_note_chat = bool(chat and (chat.meta or {}).get('internal') is True and (chat.meta or {}).get('type') == 'note')
     # Resolve WebOS tools separately, with no automatic history or memory access.
+    browser_catalog = []
     webos_turn = (
         os.getenv('WEBOS_SESSION_EXCHANGE') and metadata.get('session_id') and payload_tools is None
         and not metadata.get('automation_id') and not str(metadata['session_id']).startswith('automation:')
@@ -3209,7 +3210,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             commands = {}
             if chat and chat.user_id == user.id and not is_note_chat and callable(event_caller):
                 commands = await open_commands(event_caller, metadata['session_id'],
-                                               confirm=bool(shared_context and webos_files))
+                                               confirm=bool(shared_context and webos_files), catalog=browser_catalog)
             tools_dict.update(commands)
             selected = {'ask_user', 'write_todos'} if commands else set()
             if webos_files:
@@ -3429,6 +3430,13 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             details = {'webosSources': shared['links'], 'webosNotice': shared['notice']}
             await Chats.upsert_message_to_chat_by_id_and_message_id(chat_id, metadata['message_id'], details, touch=False)
             await event_emitter({'type': 'chat:completion', 'data': details})
+
+    if browser_catalog:
+        from open_webui.utils.webos_commands import browser_guidance
+        exposed = {entry.get('function', {}).get('name') for entry in form_data.get('tools') or []}
+        guidance = browser_guidance(browser_catalog, exposed)
+        if guidance:
+            form_data['messages'] = add_or_update_system_message(guidance, form_data['messages'], append=True)
 
     message_id = metadata.get('message_id')
     if message_id and (is_saved_chat_id(chat_id) or is_temporary_chat_id(chat_id)):

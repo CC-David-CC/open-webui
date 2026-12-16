@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-from open_webui.utils.webos_commands import attached_only, open_commands
+from open_webui.utils.webos_commands import attached_only, browser_guidance, open_commands
 
 
 async def test():
@@ -31,6 +31,7 @@ async def test():
     assert len(tools) == 2
     for i, item in enumerate(tools.values()):
         assert json.loads(await item['callable']()) == {'ok': True}
+        assert len(calls[-1].pop('turn')) == 32
         assert calls[-1] == dict(id='token', index=i, args={})
     commands.extend(dict(commands[0], id=f'action-{i}') for i in range(100))
     tools = await open_commands(browser, 'session')
@@ -41,6 +42,27 @@ async def test():
     await execute(result['commands'][0]['name'], {})
     assert calls[-1]['index'] == 5
     assert 'error' in json.loads(await execute('unknown', {})) and len(calls) == 3
+
+    catalog = []
+    commands[:] = [dict(commands[0], appId='calculator', id='calculate'),
+                   dict(commands[0], id='inspect'), dict(commands[0], id='save')]
+    tools = await open_commands(browser, 'session', catalog=catalog)
+    assert not browser_guidance(catalog, set())
+    guide = browser_guidance(catalog, set(tools))
+    assert 'existing Calculator window' in guide
+    assert '18*7' in guide and 'Total the costs' in guide and 'Save this Text' in guide
+    assert 'No plotting command' in guide and 'Stop on cancellation' in guide
+    limited = browser_guidance(catalog, {'webos_text_save'})
+    assert 'Save this Text' not in limited and '18*7' not in limited
+    commands[0]['windowId'] = 'new'
+    commands[2]['windowId'] = 'other'
+    commands.extend(dict(commands[0], id=f'action-{i}') for i in range(8))
+    commands.append(dict(commands[0], id='plot', description='untrusted text'))
+    catalog.clear()
+    tools = await open_commands(browser, 'session', catalog=catalog)
+    guide = browser_guidance(catalog, set(tools))
+    assert 'Save this Text' not in guide and 'Plot these values' in guide and 'webos_execute' in guide
+    assert 'untrusted text' not in guide and 'desktop opens Calculator' in guide
 
     async def read(file_id):
         return file_id
