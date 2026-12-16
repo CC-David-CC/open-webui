@@ -13,7 +13,7 @@ export function desktopCommands(registry, valid, confirm, scope) {
     if (action === 'list') {
       const policy = scope ? await scope(context) : null;
       if (!valid() || (scope && !policy?.key)) return null;
-      const commands = registry.list().filter(c=>c.id!=='review-convert' && permitted(c,policy));
+      const commands = registry.list().filter(c=>c.id!=='review-convert' && !['image-editor','replicad'].includes(c.appId) && permitted(c,policy));
       if (!commands.length) return null;
       const id = crypto.randomUUID();
       if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value);
@@ -148,7 +148,9 @@ export function conversionCommands(dispatch) {
     if (action==='list') {
       const eligible=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(thread) &&
         request?.turn===turn && /^[0-9a-f]{32}$/.test(turn);
-      const result=await dispatch(action,request,eligible ? {...context,conversionConsent:1} : context);
+      const listing=eligible ? {...context,conversionConsent:1} : context;
+      const result=await dispatch(action,request,listing);
+      if (listing.guardReady) context.guardReady=listing.guardReady;
       if (signal.aborted) return null;
       if (!Array.isArray(result?.commands)) return result;
       const indexes=result.commands.flatMap((c,i)=>c.id==='review-convert'?[i]:[]);
@@ -247,6 +249,20 @@ export function mount(host) {
       desktopCommands(window.codiDesktopCommands, valid,
         (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), scope);
     const blank = blankOffers(host, scope);
+    const reviews = new Map();
+    function reviewSignal({action,reviewTurn,thread,request},signal) {
+      if (!AbortSignal.timeout || !reviewTurn || reviewTurn!==request?.turn || !/^[a-f0-9]{32}$/.test(reviewTurn)) return;
+      if (action==='list' && !reviews.has(reviewTurn) && reviews.size<32) {
+        const stop=new AbortController();
+        const lifetime=AbortSignal.any([signal,stop.signal,AbortSignal.timeout(65000)]);
+        lifetime.addEventListener('abort',()=>reviews.delete(reviewTurn),{once:true});
+        reviews.set(reviewTurn,{stop,lifetime,thread});
+        return lifetime;
+      }
+      const entry=reviews.get(reviewTurn);
+      if (action==='execute' && entry?.thread===thread && entry.snapshot===request.id &&
+          entry.indexes?.delete(request.index)) return entry.lifetime;
+    }
     let launched = false, loaded = false, bar;
     const clearContext = () => {
       epoch++;
@@ -267,6 +283,9 @@ export function mount(host) {
         frame.contentWindow.postMessage({ticket}, origin);
       } else if (launched && event.data === 'webos:thread-changed') {
         clearContext();
+      } else if (launched && event.data?.type === 'webos:cancel-review') {
+        const entry=reviews.get(event.data.turn);
+        if (entry && entry.thread===event.data.thread) entry.stop.abort();
       } else if (launched && event.data?.type === 'webos:direct-command') {
         void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' &&
@@ -274,12 +293,52 @@ export function mount(host) {
         const port = event.ports[0];
         const signal=AbortSignal.any([host.signal,approvals.signal]);
         const context={thread:event.data.thread,version:epoch,signal,turn:event.data.request?.turn,
-          conversionRenderer:event.data.conversionRenderer};
+          conversionRenderer:event.data.conversionRenderer,guardSignal:reviewSignal(event.data,signal)};
         const {action,request} = event.data;
+        if (event.data.reviewTurn && !context.guardSignal) {
+          port?.postMessage(null);
+          port?.close();
+          return;
+        }
         const pending = event.data.blank || request?.explicitBlank || action === 'cancel-blank'
           ? blank(event.data,context) : Promise.resolve().then(()=>commands(action,request,context));
         pending.catch(() => null)
-          .then(result => port?.postMessage(valid() && !signal.aborted && context.version===epoch ? result : null))
+          .then(result => {
+            if (action==='list' && context.guardSignal && !context.guardReady)
+              reviews.get(context.turn)?.stop.abort();
+            let ready = false;
+            try { ready = valid() && !signal.aborted && context.version===epoch &&
+              (!context.guardReady || context.guardReady()); } catch { /* A reviewed target closed. */ }
+            if (context.clearModelReview && context.guardSignal) {
+              if (context.guardSignal.aborted || !ready) context.clearModelReview();
+              else context.guardSignal.addEventListener('abort',context.clearModelReview,{once:true});
+            }
+            if (action==='list' && Array.isArray(result?.commands)) {
+              const entry=reviews.get(context.turn);
+              const guarded=ready && entry && entry.lifetime===context.guardSignal &&
+                context.guardReady && result.documentConsent===1;
+              const indexes=new Set();
+              const commands=result.commands.map((item,index)=>{
+                if (!['image-editor','replicad'].includes(item?.appId)) return item;
+                if (!guarded || !(item.appId==='image-editor' ? item.id==='inspect-size-v1' :
+                    ['inspect-model-v2','set-parameters-v2'].includes(item.id))) {
+                  // Preserve unrelated command indices without sharing legacy descriptors.
+                  return {appId:item.appId,id:''};
+                }
+                indexes.add(index);
+                return item;
+              });
+              result={...result,commands};
+              delete result.reviewRenderer;
+              delete result.reviewWrapper;
+              if (indexes.size) {
+                entry.indexes=indexes;
+                entry.snapshot=result.id;
+                result.reviewWrapper=context.turn;
+              }
+            } else if (context.guardSignal && (context.guardSignal.aborted || !context.guardReady)) ready=false;
+            port?.postMessage(ready ? result : null);
+          })
           .finally(() => port?.close());
       }
     };

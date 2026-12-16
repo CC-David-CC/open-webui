@@ -1,6 +1,6 @@
 <script>
 	import {
-		cancelConversionRun, clearConversions, receiveConversion
+		cancelConversionRun, clearConversions, receiveConversion, editorReview, hideReviews, filterReviewList
 	} from '$lib/utils/webosConversion.js';
 	import { awaitBlankThread, cancelBlankRun, clearBlanks, receiveBlank } from '$lib/utils/webosBlank.js';
 	import { setTheme } from '$lib/utils/theme';
@@ -565,16 +565,26 @@
 		if (data?.session_id === $socket.id) {
 			if (type === 'webos:commands' && typeof cb === 'function') {
 				if (window.parent === window || !data.origin || !event.chat_id || event.chat_id !== $chatId) return cb(null);
+				const review = editorReview(event, current);
+				if (data.action === 'cancel-review' || (data.review && !review && data.action !== 'list')) return cb(null);
 				// A one-shot port keeps responses bound to the initiating socket call.
 				const { port1, port2 } = new MessageChannel();
+				let closed = false;
 				const finish = (result) => {
+					if (closed) return;
+					closed = true;
 					clearTimeout(timer);
 					port1.close();
-					cb(event.chat_id === $chatId ? result : null);
+					const answer = review ? review.finish(result) :
+						data.action === 'list' ? filterReviewList(result) : result;
+					cb(event.chat_id === $chatId ? answer : null);
 				};
 				const timer = setTimeout(() => finish(null), data.action === 'list' ? 1000 : 30000);
+				review?.pending(() => finish(null));
 				port1.onmessage = (event) => finish(event.data);
-				window.parent.postMessage({ type, request: data.request, action: data.action, thread: event.chat_id }, data.origin, [port2]);
+				window.parent.postMessage({
+					type, request: data.request, action: data.action, thread: event.chat_id, reviewTurn: review?.turn
+				}, data.origin, [port2]);
 				return;
 			}
 			if (type === 'execute:python') {
@@ -1119,6 +1129,7 @@
 
 		// Add event listener for visibility state changes
 		document.addEventListener('visibilitychange', handleVisibilityChange);
+		document.addEventListener('visibilitychange', hideReviews);
 		window.addEventListener('pagehide', handlePageHidden);
 		window.addEventListener('pagehide', withdrawApprovals);
 		window.addEventListener('pageshow', handlePageVisible);
@@ -1287,6 +1298,7 @@
 			document.removeEventListener('touchmove', touchmoveHandler);
 			document.removeEventListener('touchend', touchendHandler);
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
+			document.removeEventListener('visibilitychange', hideReviews);
 			window.removeEventListener('pagehide', handlePageHidden);
 			window.removeEventListener('pagehide', withdrawApprovals);
 			window.removeEventListener('pageshow', handlePageVisible);

@@ -9,6 +9,8 @@ import secrets
 import threading
 import time
 
+from open_webui.utils import webos_graphics as graphics
+
 # Only the complete, direct user instruction can ask Desktop about a closed
 # editor. A file, quotation, skill expansion or assistant reply is not input.
 _BLANK_REQUEST = re.compile(
@@ -811,6 +813,13 @@ def browser_guidance(catalog, exposed):
     ]
     if paged:
         lines.append('Discover matching schemas with webos_commands, then use webos_execute with the returned name and arguments.')
+    if supports('image-editor', graphics.IMAGE):
+        lines.append('Share visible image dimensions and edit status only on request. No image content is available.')
+    if supports('replicad', graphics.READ):
+        lines.append('Only review visible primitive parameters when requested. Use millimetres.')
+    if supports('replicad', graphics.READ, graphics.CHANGE):
+        lines.append('For a requested change inspect this window first in this turn. Use the returned revision '
+                     'and all parameters with only requested changes. A change edits a draft. Never claim a save.')
     if supports('files', 'inspect-folder'):
         lines.append('To list or find files use Files inspect-folder once, even if Files needs to open. '
                      'Wait for approval. Use {} for the current folder or {"query":"Lantern"} for a name filter. '
@@ -856,7 +865,7 @@ def browser_guidance(catalog, exposed):
     return '\n'.join(lines)
 
 
-async def open_commands(caller, session_id, *, confirm=False, catalog=None, blank=None, conversion=None):
+async def open_commands(caller, session_id, *, confirm=False, catalog=None, blank=None, conversion=None, review=None):
     if not isinstance(session_id, str) or not session_id or session_id.startswith('automation:'):
         return {}
 
@@ -877,14 +886,17 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
     turn = secrets.token_hex(16)
     envelope = dict(version=1, turn=turn, chat=conversion[2], message=conversion[4]) if conversion else None
 
-    async def rpc(action, request=None):
+    async def rpc(action, request=None, *, guarded=False):
         request = dict(request or {}, turn=turn)
         data = dict(session_id=session_id, origin=os.environ['WEBOS_PARENT_ORIGIN'], action=action, request=request)
+        if guarded:
+            data['review'] = turn
         if envelope:
             data['conversion'] = envelope.copy()
         try:
-            async with asyncio.timeout(1 if action == 'cancel-convert' else 2 if action == 'list' else 35):
-                return await caller({'type': 'webos:commands', 'data': data})
+            async with asyncio.timeout(1 if action in ('cancel-convert','cancel-review') else 2 if action == 'list' else 35):
+                send = review.caller if guarded else caller
+                return await send({'type': 'webos:commands', 'data': data})
         except (TimeoutError, ConnectionError):
             return None
         except Exception:
@@ -892,7 +904,20 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
                 raise
             return None
 
-    snapshot = await rpc('list')
+    if review and (confirm or conversion or review.session != session_id):
+        review = None
+    if review:
+        review.turn = turn
+        review.rpc = lambda action, request=None: rpc(action, request, guarded=True)
+        try:
+            snapshot = await review.rpc('list')
+        except asyncio.CancelledError:
+            await review.close()
+            raise
+        except Exception:
+            return {}
+    else:
+        snapshot = await rpc('list')
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get('id'), str):
         return {}
     commands = snapshot.get('commands')
@@ -940,8 +965,19 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
     # Filter before publishing the direct or paged catalog. Do not renumber.
     version = snapshot.get('documentConsent')
     bound_editors = type(version) is int and version == 1
+    guarded = graphics.descriptors(snapshot, turn) if review else {}
+    if guarded:
+        if not await review.live():
+            await review.close()
+            return {}
+        review.items = guarded
+        review.snapshot = snapshot['id']
     names = {}
     for index, c in enumerate(commands):
+        if isinstance(c, dict) and c.get('appId') in graphics.APPS:
+            if index not in guarded:
+                continue
+            c = commands[index] = guarded[index]
         if isinstance(c, dict) and c.get('id') == 'new-blank':
             continue
         if not bound_editors and isinstance(c, dict) and c.get('appId') in ('document-editor', 'spreadsheet', 'text'):
@@ -960,6 +996,9 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
                 continue
             c = commands[index] = dict(c,description=spec[0],parameters=spec[1])
         name = re.sub('[^a-zA-Z0-9_]', '_', f"webos_{c['appId']}_{c['id']}")[:54]
+        if index not in guarded and (name.lower().startswith(('webos_image_editor_', 'webos_replicad_'))
+                                     or c['id'].lower().replace('_', '-') in graphics.SCHEMAS):
+            continue
         if name.startswith('webos_files_review_convert') or name in ('webos_document_editor_new_blank', 'webos_spreadsheet_new_blank'):
             continue
         if c['appId']!='files' and name.startswith('webos_files_'):
@@ -976,6 +1015,8 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
                        for name, i in names.items())
 
     async def invoke(index, args):
+        if index in guarded:
+            return await review.execute(index, args)
         c = commands[index]
         if c['appId']=='files' and not valid_file_args(c['id'],args):
             return json.dumps({'error':'Use the advertised Files schema and an exact listed .txt path with numeric revision.'})
@@ -992,6 +1033,8 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
     def bind(index):
         async def call(**args):
             return await invoke(index, args)
+        if index in guarded:
+            call.editor_review = lambda params: (review, index, params)
         return call
 
     # Avoid injecting hundreds of schemas when a large editor is open.
@@ -1018,6 +1061,13 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
         if not isinstance(name,str) or name not in names or not isinstance(args, dict):
             return json.dumps({'error': 'Check the name and arguments using webos_commands.'})
         return await invoke(names[name], args)
+
+    if guarded:
+        def page_review(params):
+            name = params.get('name')
+            if isinstance(name, str) and names.get(name) in guarded:
+                return review, names[name], params.get('args')
+        execute.editor_review = page_review
 
     apps = ', '.join(sorted({commands[i]['appId'] for i in names.values()}))
     return {

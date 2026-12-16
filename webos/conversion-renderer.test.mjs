@@ -4,13 +4,13 @@ import {createHash} from 'node:crypto';
 import {mount} from './app.mjs';
 import {
   bindConversionConfirmation, cancelConversionRun, clearConversions,
-  endConversionConfirmation, receiveConversion, stopConversion
+  endConversionConfirmation, receiveConversion, stopConversion, editorReview, bindReviewConfirmation, filterReviewList
 } from '../src/lib/utils/webosConversion.js';
 
 const token=()=>crypto.randomUUID().replaceAll('-','');
 const origin='https://frame.invalid', parentOrigin='https://desktop.invalid';
 
-async function setup(t) {
+async function setup(t, dispatch) {
   const socket={id:token(),connected:true};
   const chat=crypto.randomUUID(), state={user:'owner',chat,socket};
   const session={public:{name:'fixture'}}, owner=new AbortController();
@@ -38,6 +38,7 @@ async function setup(t) {
       valid:()=>true, files:{request:async()=>({origin,ticket:'x'.repeat(43)})}
     })},
     assistantCommands(){
+      if (dispatch) return dispatch;
       return async (action,request,ctx)=>{
         assert.equal(ctx.conversionConsent,1);
         if (action==='list') {
@@ -148,4 +149,114 @@ test('Stop before list and cancellation while waiting for the first saved URL',a
   const last=offer();
   assert.equal((await last.rpc('list')).conversionRenderer,last.turn);
   clearConversions();
+});
+
+test('guarded editor review survives unrelated Stop, closes on exact Stop, and checks the mounted target before delivery',async t=>{
+  const pending=[];
+  let live=true;
+  const {chat,state,socket,owner}=await setup(t, async(action,request,ctx)=>{
+    if(!ctx.guardSignal)return 'unguarded';
+    ctx.guardReady=()=>live&&!ctx.guardSignal.aborted;
+    if(action==='list')return {id:token(),documentConsent:1,commands:[{appId:'calculator'},{appId:'image-editor',id:'inspect-size-v1'}]};
+    return new Promise(resolve=>pending.push({guard:ctx.guardSignal,ordinary:ctx.signal,resolve}));
+  });
+  t.after(()=>{clearConversions();owner.abort();});
+  const previous=crypto.randomUUID();
+  for(const mode of ['stop','cancel','socket','navigation','changed','success']){
+    const message_id=crypto.randomUUID(), turn=token();
+    const rpc=(action,fields={})=>new Promise(resolve=>{
+      const request={turn,...fields};
+      const data={origin:parentOrigin,session_id:socket.id,action,request,review:turn};
+      const event={chat_id:chat,message_id,data:{type:'webos:commands',data}};
+      const review=editorReview(event,()=>state);
+      const {port1,port2}=new MessageChannel();
+      port1.onmessage=({data})=>{
+        port1.close();
+        resolve(review?review.finish(data):data);
+      };
+      window.parent.postMessage({type:'webos:commands',request,action,thread:chat,reviewTurn:review?.turn},parentOrigin,[port2]);
+    });
+    const list=await rpc('list');
+    assert.ok(list?.id);assert.equal(list.reviewRenderer,turn);
+    assert.equal(await rpc('execute',{id:list.id,index:0,args:{}}),'unguarded');
+    const result=rpc('execute',{id:list.id,index:1,args:{}});
+    await new Promise(resolve=>setImmediate(resolve));
+    const entry=pending.shift();
+    assert.ok(entry);
+    stopConversion(chat,previous);
+    clearConversions({...socket});
+    assert.equal(entry.guard.aborted,false);
+    if(mode==='stop')stopConversion(chat,message_id);
+    if(mode==='cancel')cancelConversionRun({chat_id:chat,message_id},()=>state);
+    if(mode==='socket'){clearConversions(socket);socket.id=token();}
+    if(mode==='navigation'){clearConversions();state.chat=crypto.randomUUID();state.chat=chat;}
+    if(mode==='changed')live=false;
+    assert.equal(entry.guard.aborted,!['success','changed'].includes(mode));
+    assert.equal(entry.ordinary.aborted,false);
+    entry.resolve('size');
+    assert.equal(await result,mode==='success'?'size':null);
+    live=true;
+    clearConversions();
+  }
+});
+
+test('guarded CAD Ask and Stop bind to one mounted chat, message and native socket',async t=>{
+  const {chat,state,socket,owner}=await setup(t);
+  t.after(()=>{clearConversions();owner.abort();});
+  const commands=[{appId:'replicad',id:'inspect',description:'PRIVATE'},
+    {appId:'replicad',id:'inspect-model-v2'}, {appId:'files',id:'inspect-folder'}];
+  for(const mode of ['legacy','stop','disconnect','deny','approve','cancel-review']){
+    const message_id=crypto.randomUUID(),turn=token(),id=token();
+    const data={review:turn,session_id:socket.id,origin:parentOrigin,action:'list',request:{turn}};
+    const event={chat_id:chat,message_id,data:{type:'webos:commands',data}};
+    const review=editorReview(event,()=>state);
+    const list=review.finish({id,commands,documentConsent:1,reviewWrapper:mode==='legacy'?null:turn});
+    assert.equal(list.commands[2].id,'inspect-folder');
+    assert.ok(!JSON.stringify(list).includes('PRIVATE'));
+    assert.equal(filterReviewList(list).commands[1].id,'');
+    const ask={...event,data:{type:'confirmation',data:{session_id:socket.id,review:turn,index:1,
+      interaction_id:token(),tool_call:{name:'inspect-model-v2'}}}};
+    const replies=[];
+    const confirm=bindReviewConfirmation(ask,x=>replies.push(x),()=>{});
+    if(mode==='legacy'){assert.equal(confirm,null);assert.deepEqual(replies,[false]);continue;}
+    assert.match(confirm.question,/dimensions/);
+    if(mode==='stop')stopConversion(chat,message_id);
+    if(mode==='disconnect'){clearConversions(socket);socket.id=token();}
+    if(mode==='cancel-review')editorReview({...event,data:{data:{...data,action:mode}}},()=>state);
+    confirm.answer(mode!=='deny');
+    confirm.answer(true);
+    assert.deepEqual(replies,[mode==='approve']);
+    clearConversions();
+    assert.equal(editorReview(event,()=>state),undefined);
+  }
+});
+
+test('withdrawal clears the inspected model and an old generation cannot re-offer it',async t=>{
+  let cleared=0;
+  const {chat,state,socket,owner}=await setup(t,async(action,request,ctx)=>{
+    ctx.guardReady=()=>!ctx.guardSignal.aborted;
+    if(action==='list')return {id:token(),documentConsent:1,commands:[
+      {appId:'replicad',id:'inspect-model-v2'},{appId:'replicad',id:'set-parameters-v2'}]};
+    ctx.clearModelReview=()=>{cleared++};
+    return {revision:1,dirty:false};
+  });
+  t.after(()=>{clearConversions();owner.abort();});
+  const message_id=token(),turn=token();
+  const packet=(action,request)=>({chat_id:chat,message_id,data:{type:'webos:commands',
+    data:{action,review:request.turn,session_id:socket.id,origin:parentOrigin,request}}});
+  const rpc=(action,request)=>new Promise(resolve=>{
+    const review=editorReview(packet(action,request),()=>state);
+    assert.ok(review);
+    const {port1,port2}=new MessageChannel();
+    review.pending(()=>{port1.close();resolve(null);});
+    port1.onmessage=({data})=>{port1.close();resolve(review.finish(data));};
+    window.parent.postMessage({type:'webos:commands',request,action,thread:chat,reviewTurn:turn},parentOrigin,[port2]);
+  });
+  const list=await rpc('list',{turn});
+  assert.equal((await rpc('execute',{turn,id:list.id,index:0,args:{}})).revision,1);
+  assert.equal(cleared,0);
+  clearConversions(socket);
+  assert.equal(cleared,1);
+  assert.equal(editorReview(packet('execute',{turn,id:list.id,index:1,args:{}}),()=>state),undefined);
+  assert.equal(editorReview(packet('list',{turn:token()}),()=>state),undefined);
 });

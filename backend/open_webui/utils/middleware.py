@@ -2348,6 +2348,48 @@ def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     return sanitized
 
 
+async def prepare_editor_review(metadata, user):
+    """Only a newly submitted signed-in foreground turn can list a guarded editor."""
+    from open_webui.socket.main import get_user_id_from_session_pool
+    from open_webui.utils import webos_session
+    from open_webui.utils.webos_commands import _fresh_message
+    from open_webui.utils.webos_graphics import Review
+
+    grant = webos_session.current.get()
+    msg = metadata.get('user_message')
+    if (not grant or not isinstance(msg, dict) or not isinstance(msg.get('content'), str)
+            or not msg['content'].strip() or not _fresh_message(metadata, msg)):
+        return None
+    chat, mid, response, session, content = (metadata['chat_id'], metadata['user_message_id'],
+                                             metadata['message_id'], metadata['session_id'], msg['content'])
+    owner = user.id
+
+    async def selected():
+        if (metadata.get('user_id') != owner or metadata.get('session_id') != session
+                or metadata.get('message_id') != response or metadata.get('chat_id') != chat
+                or metadata.get('user_message_id') != mid or metadata.get('machine_id')
+                or metadata.get('selected_model_id') or metadata.get('filter_ids')
+                or metadata.get('params', {}).get('function_calling') == 'legacy'
+                or session.startswith('automation:') or webos_session.current.get() is not grant
+                or grant.get('uid') != owner or grant.get('expires', 0) <= time.monotonic()
+                or not any(g is grant for g in webos_session.sessions.values())
+                or await get_user_id_from_session_pool(session) != owner):
+            return False
+        record = await Chats.get_chat_metadata_by_id(chat)
+        if (not record or record.user_id != owner or (record.meta or {}).get('internal')
+                or record.current_message_id != response):
+            return False
+        stored = await Chats.get_message_by_id_and_message_id(chat, mid)
+        fresh = _fresh_message(metadata, stored)
+        return bool(fresh and fresh['content'] == content and stored.get('id') == mid
+                    and stored.get('childrenIds') == [response] and not stored.get('meta')
+                    and not fresh.get('meta') and not stored.get('metadata') and not stored.get('output')
+                    and all(m.get('user_id', owner) == owner for m in (stored, fresh)))
+
+    if await selected():
+        return Review(await get_event_call(dict(metadata)), selected, session)
+
+
 async def prepare_conversion_payload(metadata, form_data, user, model):
     """Isolate this saved foreground turn from retrieval, other tools and replay."""
     from open_webui.utils.webos_commands import (
@@ -3386,7 +3428,14 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
                 form_data.pop('tools', None)
                 metadata.pop('tools', None)
             elif chat and chat.user_id == user.id and not is_note_chat and callable(event_caller):
-                commands = await open_commands(event_caller, metadata['session_id'],
+                review = None
+                if (not webos_files and not regeneration_prompt and not model.get('agent')
+                        and not inlet_filter_tools and form_data.get('tool_choice') in (None, 'auto')):
+                    try:
+                        review = await prepare_editor_review(metadata, user)
+                    except Exception:
+                        review = None
+                commands = await open_commands(event_caller, metadata['session_id'], review=review,
                                                confirm=bool(shared_context and webos_files), catalog=browser_catalog)
             tools_dict.update(commands)
             selected = {'ask_user', 'write_todos'} if commands and not blank else set()
@@ -3788,9 +3837,29 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
     if tool_type != 'mcp':
         allowed_params = tool.get('spec', {}).get('parameters', {}).get('properties', {})
         params = {key: value for key, value in params.items() if key in allowed_params}
+    lookup = getattr(tool.get('callable'), 'editor_review', None)
+    review = lookup(params) if lookup else None
+    if review:
+        from open_webui.utils.webos_commands import BlankStream
+        from open_webui.utils.webos_graphics import ERROR
+        offer, index, args = review
+        try:
+            raw = BlankStream.decode(tool_call.get('original_arguments', tool_call['arguments']))
+            for field, enabled in [('__labels__', 'display_labels'), ('__approval__', 'approval_review')]:
+                if tool.get(enabled):
+                    raw.pop(field, None)
+            valid = (json.dumps(raw, sort_keys=True) == json.dumps(params, sort_keys=True)
+                     and not tool_call.get('recovered_from_text') and offer.valid(index, args))
+        except Exception:
+            valid = False
+        if not valid:
+            tool_call['status'] = 'failed'
+            return {}, ERROR, tool, tool_type
     requires_approval = await requires_tool_approval(form_data, metadata, tool_call, tool, params)
+    if review and metadata.get('params', {}).get('tool_approval_mode') == 'ask':
+        requires_approval = True
     if (
-        requires_approval
+        requires_approval and not review
         # A scoped offer is bound to the live dispatcher and cannot be
         # resumed. Use the existing synchronous approval check below.
         and not ((metadata.get('webos_blank') is True or metadata.get('webos_conversion') is True)
@@ -3802,7 +3871,11 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
         tool_call['status'] = 'pending'
         raise ToolApprovalRequired
     try:
-        if metadata.get('webos_blank') is True and tool_type == 'webos':
+        if review:
+            if requires_approval and not await offer.approve(index, args, tool_call.get('call_id')):
+                tool_call['status'] = 'failed'
+                return params, ERROR, tool, tool_type
+        elif metadata.get('webos_blank') is True and tool_type == 'webos':
             offer = getattr(tool.get('callable'), 'blank_offer', None)
             if (not offer or not offer.matches(metadata) or not event_caller
                     or (requires_approval and not await offer.approve(
@@ -6759,6 +6832,12 @@ async def streaming_chat_response_handler(response, ctx):
                     if (
                         response_tool_calls
                         and tool_approval_mode == 'ask'
+                        and not all(
+                            (lookup := getattr(metadata['tools'].get(call['function']['name'], {}).get('callable'),
+                                               'editor_review', None))
+                            and lookup(JSONCodec.loads(call['function']['arguments']))
+                            for call in response_tool_calls
+                        )
                         and is_saved_chat_id(metadata.get('chat_id'))
                         and metadata.get('message_id')
                     ):

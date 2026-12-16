@@ -15,9 +15,9 @@ function remember(id) {
 	else if (!stopped.has(id)) stopped.set(id, now + 7200000);
 }
 
-function live(entry) {
+function live(entry,entries=offers) {
 	const { socket, user, chat } = entry.current();
-	return offers.get(entry.id) === entry && user === entry.user && chat === entry.chat &&
+	return entries.get(entry.id) === entry && user === entry.user && chat === entry.chat &&
 		socket === entry.socket && socket.connected && socket.id === entry.session &&
 		location.pathname === '/c/' + chat && sessionStorage.webosParent === entry.origin;
 }
@@ -37,10 +37,138 @@ function retire(entry, cancel = true) {
 	entry.close?.();
 }
 
+// Reuse the renderer's exact Stop, disconnect and navigation boundaries for
+// ordinary tool lists containing a guarded editor. Other commands keep their
+// existing MessagePort and can finish independently.
+const reviews = new Map();
+const questions = {
+	'inspect-size-v1': 'Ask Desktop to share the visible image dimensions and edit status?',
+	'inspect-model-v2': 'Ask Desktop to share the visible model dimensions and edit status?',
+	'set-parameters-v2': 'Ask Desktop to review changes to this draft?'
+};
+function withdrawReview(entry, cancel = true) {
+	if (reviews.get(entry.id) !== entry) return;
+	reviews.delete(entry.id);
+	remember(entry.turn);
+	clearTimeout(entry.timer);
+	if (cancel) window.parent.postMessage({
+		type: 'webos:cancel-review', thread: entry.chat, turn: entry.turn
+	}, entry.origin);
+	entry.close?.();
+}
+
+function activeReview(entry) {
+	return !document.hidden && live(entry, reviews);
+}
+
+export function hideReviews() {
+	if (document.hidden) for (const entry of reviews.values()) withdrawReview(entry);
+}
+
+// Redact an incompatible registration in place. Removing a row would shift
+// the remaining Desktop command indexes, including Files review offers.
+export function filterReviewList(result, commands = new Map()) {
+	if (!Array.isArray(result?.commands)) return result;
+	const filtered = { ...result, commands: result.commands.map((c, index) =>
+		!commands.has(index) && ['image-editor', 'replicad'].includes(c?.appId)
+			? { appId: c.appId, id: '', windowId: '', description: '', parameters: {} } : c) };
+	delete filtered.reviewRenderer;
+	return filtered;
+}
+
+export function editorReview(event, current) {
+	const { chat_id: chat, message_id: message, user_id } = event;
+	const { session_id: session, request, origin, action, review } = event.data.data;
+	const { user, socket } = current();
+	const turn = request?.turn;
+	if (!token(turn) || review !== turn || !message || !chat || !user || (user_id && user_id !== user) ||
+		!socket?.connected || session !== socket.id || !origin || full || stopped.has(turn) ||
+		stopped.has(key(chat, message)) || stopped.has(key(null, message))) return;
+	let entry = reviews.get(turn);
+	if (entry && (entry.chat !== chat || entry.message !== message || entry.origin !== origin ||
+		entry.user !== user || entry.socket !== socket || entry.session !== session)) return;
+	if (action === 'cancel-review') {
+		if (entry) withdrawReview(entry);
+		else remember(turn);
+		return;
+	}
+	if (action === 'list') {
+		if (entry || stopped.has('review:' + key(chat, message)) || reviews.size >= 32 || Object.keys(request).length !== 1) return;
+		entry = { id: turn, turn, chat, message, session, socket, user, origin, current, used: new Set() };
+		reviews.set(turn, entry);
+		remember('review:' + key(chat, message));
+		entry.timer = setTimeout(() => withdrawReview(entry), 65000);
+	} else if (action !== 'execute' || !entry || entry.close || request.id !== entry.snapshot ||
+		!entry.commands?.has(request.index) || entry.used.has(request.index)) return;
+	if (!activeReview(entry)) {
+		withdrawReview(entry);
+		return;
+	}
+	if (action === 'execute') entry.used.add(request.index);
+	return {
+		turn,
+		pending(close) { entry.close = close; },
+		finish(result) {
+			entry.close = null;
+			if (!activeReview(entry) || result == null) {
+				withdrawReview(entry);
+				return null;
+			}
+			if (action === 'list') {
+				const commands = new Map();
+				if (result.reviewWrapper === turn && result.documentConsent === 1 && Array.isArray(result.commands)) {
+					result.commands.forEach((c, index) => {
+						if ((c?.appId === 'image-editor' && c.id === 'inspect-size-v1') ||
+							(c?.appId === 'replicad' && ['inspect-model-v2', 'set-parameters-v2'].includes(c.id))) {
+							commands.set(index, c.id);
+						}
+					});
+				}
+				if (!commands.size || !result.id) {
+					withdrawReview(entry);
+					return filterReviewList(result);
+				}
+				entry.snapshot = result.id;
+				entry.commands = commands;
+				return { ...filterReviewList(result, commands), reviewRenderer: turn };
+			}
+			return result;
+		}
+	};
+}
+
+export function bindReviewConfirmation(event, cb, dismiss) {
+	const { interaction_id, session_id, review, index, tool_call } = event.data.data;
+	const entry = reviews.get(review);
+	const command = entry?.commands?.get(index);
+	if (!command || command !== tool_call?.name || entry.close || entry.used.has(index) ||
+		entry.chat !== event.chat_id || entry.message !== event.message_id || !activeReview(entry) ||
+		!interaction_id || entry.session !== session_id || entry.asked === index) {
+		cb(false);
+		return null;
+	}
+	entry.asked = index;
+	entry.confirmation = interaction_id;
+	entry.close = () => { dismiss(); cb(false); };
+	return {
+		question: questions[command],
+		answer(value) {
+			if (reviews.get(review) !== entry || entry.confirmation !== interaction_id) return;
+			if (value !== true || !activeReview(entry)) return withdrawReview(entry);
+			entry.close = null;
+			entry.confirmation = null;
+			cb(true);
+		}
+	};
+}
+
 export function stopConversion(chat, message) {
 	if (!message) return;
 	const id = key(chat || null, message);
 	remember(id);
+	for (const entry of reviews.values()) {
+		if (entry.message === message && (!chat || entry.chat === chat)) withdrawReview(entry);
+	}
 	for (const entry of offers.values()) {
 		if (entry.message === message && (!chat || entry.chat === chat)) retire(entry);
 	}
@@ -59,6 +187,9 @@ export function cancelConversionRun(event, current) {
 }
 
 export function clearConversions(socket = null, assignedChat = null) {
+	for (const entry of reviews.values()) {
+		if (!socket || socket === entry.socket) withdrawReview(entry);
+	}
 	for (const entry of offers.values()) {
 		if (entry.assigning && assignedChat === entry.chat) continue;
 		if (!socket || socket === entry.socket) retire(entry);
@@ -186,6 +317,10 @@ export function bindConversionConfirmation(event, cb, dismiss) {
 }
 
 export function endConversionConfirmation(event) {
+	for (const item of reviews.values()) {
+		if (item.chat === event.chat_id && item.message === event.message_id &&
+			item.confirmation && item.confirmation === event.data.data?.interaction_id) withdrawReview(item);
+	}
 	const entry = offers.get(key(event.chat_id, event.message_id));
 	if (entry?.confirmation && entry.confirmation === event.data.data?.interaction_id) retire(entry);
 }
