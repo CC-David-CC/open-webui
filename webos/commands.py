@@ -1,25 +1,118 @@
 """Exercise dynamic schemas with no desktop, a small app, and a large editor."""
+import ast
 import asyncio
 import json
 import os
 from pathlib import Path
 import sys
+from textwrap import dedent
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
+from open_webui.utils import tool_calling
 from open_webui.utils.webos_commands import attached_only, browser_guidance, open_commands
 
 
+def check_prose_recovery():
+    from open_webui.utils.tool_calling import recover_tool_calls
+    ordinary = '<tool_call>{"name":"ordinary","arguments":{}}</tool_call>'
+    assert not recover_tool_calls(ordinary, set())
+    assert not recover_tool_calls(ordinary, None)
+    assert recover_tool_calls(ordinary, {'ordinary'})[0]['function']['name']=='ordinary'
+    for name in ('webos_files_review_open','webos_files_review_open_w2','webos_commands',
+                 'webos_execute','webos_calculator_calculate'):
+        allowed = {name,'ordinary'}
+        args = dict(name='webos_files_review_open', arguments={'path':'x.txt','revision':7})
+        text = '<tool_call>'+json.dumps(dict(name=name,arguments=args))+'</tool_call>'
+        assert not recover_tool_calls(text,allowed)
+        assert not recover_tool_calls(ordinary+text,allowed)
+        assert not recover_tool_calls(f'<function={name}><parameter=revision>7</parameter></function>',allowed)
+    print('PASS Desktop direct and paged commands require structured calls')
+
+
+async def check_stream_boundary():
+    """Run the actual final stream dispatch block without importing server/DB startup."""
+    path = Path(tool_calling.__file__).with_name('middleware.py')
+    source = path.read_text()
+    start = source.index('                    incomplete = finish_reason in', source.index('async def stream_body_handler'))
+    end = source.index('                    await save_response_output(', start)
+    block = compile(dedent(source[start:end]), str(path), 'exec', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+
+    async def finish(names, *, text='', choice='auto', session='s', enabled=True, tools=None,
+                     structured=None, items=(), prior=(), expect_parser=False):
+        # Streamed content split inside both delimiters must stay verbatim.
+        message = dict(type='message', content=[dict(type='output_text', text=text[i:i+4])
+                                                for i in range(0, len(text), 4)])
+        parser = Mock(wraps=tool_calling.recover_tool_calls)
+        snapshot = AsyncMock()
+        batch = []
+        scope = dict(
+            os=os, metadata=dict(session_id=session, tools=tools), finish_reason='stop',
+            current_form_data=dict(tools=[dict(type='function', function=dict(name=n)) for n in names],
+                                   tool_choice=choice),
+            requires_structured_tools=tool_calling.requires_structured_tools, recover_tool_calls=parser,
+            split_tool_calls=tool_calling.split_tool_calls, emit_output_snapshot=snapshot,
+            response_tool_calls=structured or [], prior_output=list(prior), output=[message, *items],
+            content_parts=[text], get_output_text=lambda _: '', full_output=lambda: [],
+            output_id=lambda _: 'unused', emit_response_completion_event=AsyncMock(), tool_calls=batch,
+        )
+        with patch.dict(os.environ, WEBOS_SESSION_EXCHANGE='1' if enabled else ''):
+            await eval(block, scope)
+        assert parser.call_count == int(expect_parser)
+        if not expect_parser:
+            snapshot.assert_not_awaited()
+            assert scope['output'][0] == message
+            assert ''.join(part['text'] for part in message['content']) == text
+        return batch
+
+    def wrapper(name):
+        return '<tool_call>' + json.dumps(dict(name=name, arguments={})) + '</tool_call>'
+
+    review = 'webos_files_review_open'
+    ordinary = wrapper('ordinary')
+    for name in (review, 'webos_commands', 'webos_execute', 'view_file', 'display_file', 'ask_user', 'write_todos'):
+        text = wrapper(name)
+        forced = dict(type='function', function=dict(name=name))
+        for sample in (text, 'Example: '+text, '```json\n'+text+'\n```', ordinary+text,
+                       json.dumps(dict(name=name, arguments={})), f'<function={name}></function>'):
+            assert not await finish([name, 'ordinary'], text=sample)
+            assert not await finish([name, 'ordinary'], text=sample, choice=forced)
+    assert not await finish(['ordinary'], text=ordinary)
+    assert not await finish(['ordinary', review], text=ordinary, enabled=False)
+    for alias in ({'type':'webos'}, {'tool_id':'webos:review'}, {'spec':{'name':review}}):
+        assert not await finish(['ordinary'], text=ordinary, session=None, tools={'alias':alias})
+        assert not await finish(['call_tool'], text=wrapper('call_tool'), enabled=False, tools={'alias':alias})
+    for options in [dict(enabled=False), dict(session='automation:job'), dict(session=None)]:
+        recovered = await finish(['ordinary'], text=ordinary, expect_parser=True, **options)
+        assert recovered[0][0]['function']['name'] == 'ordinary'
+    assert not await finish(['ordinary'], text=ordinary, enabled=False, expect_parser=True,
+                            choice={'function':{'name':'different'}})
+
+    # Chat Completions and Responses must preserve real calls exactly once.
+    call = dict(id='c', type='function', function=dict(name=review, arguments='{}'))
+    assert await finish([review], text=wrapper(review), structured=[call]) == [[call]]
+    item = dict(type='function_call', call_id='c', status='completed', **call['function'])
+    assert (await finish([review], items=[item]))[0][0]['function'] == call['function']
+    assert not await finish([review], items=[dict(item, recovered_from_text=True)])
+    cancelled = dict(type='function_call_output', call_id='c', output='{"status":"cancelled"}')
+    assert not await finish([review], items=[item], prior=[cancelled], text=wrapper(review))
+    print('PASS streamed text, mixed and forced tools, aliases, native calls and cancellation replay')
+
+
 async def test():
+    check_prose_recovery()
+    await check_stream_boundary()
     os.environ['WEBOS_PARENT_ORIGIN'] = 'http://127.0.0.1:5174'
     commands = []
     calls = []
     response = dict(ok=True)
+    offer = {}
 
     async def browser(event):
         data = event['data']
         assert data['session_id'] == 'session'
         if data['action'] == 'list':
-            return dict(id='token', commands=commands)
+            return dict(id='token', commands=commands, **offer)
         calls.append(data['request'])
         return response
 
@@ -78,6 +171,7 @@ async def test():
                    parameters=dict(type='object',properties=dict(query=dict(type='string'))))
     review = dict(inspect,id='review-open',windowId='17',parameters=dict(type='object',
                   properties={'path':dict(type='string'),'revision':dict(type='integer')}))
+    offer['reviewOffer'] = dict(index=71, revision=4, digest='b'*64)
     commands.extend([inspect,review,dict(review,id='review-share'),dict(review,windowId='new'),
                      dict(inspect,appId='files\nPRIVATE')])
     catalog.clear()
@@ -89,6 +183,7 @@ async def test():
     assert 'PRIVATE' not in guide and 'review-share' not in guide
     assert not browser_guidance(catalog,{'webos_commands'})
     page = json.loads(await tools['webos_commands']['callable']())
+    assert 'b'*64 not in str((page, tools, catalog, guide))
     assert page['total']==72 and len(page['commands'])==6
     files = page['commands'][:2]
     assert [f['name'] for f in files]==['webos_files_inspect_folder','webos_files_review_open']
@@ -114,6 +209,7 @@ async def test():
     for response in (None,dict(status='opened',path='wrong.txt'),dict(error='PRIVATE')):
         receipt = await execute(files[1]['name'],args)
         assert 'error' in json.loads(receipt) and 'PRIVATE' not in receipt
+    assert 'b'*64 not in str(calls) and 'reviewOffer' not in str(calls)
     commands[:] = [inspect]
     catalog.clear()
     direct = await open_commands(browser,'session',catalog=catalog)

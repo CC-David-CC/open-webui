@@ -188,6 +188,7 @@ from open_webui.utils.tool_calling import (
     final_answer_payload,
     prepare_tool_call,
     recover_tool_calls,
+    requires_structured_tools,
     set_tool_call_metadata,
     split_tool_calls,
     tool_repetition_error,
@@ -6198,8 +6199,12 @@ async def streaming_chat_response_handler(response, ctx):
                                 reasoning_item['status'] = 'completed'
 
                     incomplete = finish_reason in {'length', 'content_filter', 'incomplete', 'failed'}
+                    structured_only = requires_structured_tools(
+                        metadata, current_form_data.get('tools'), webos_enabled=bool(os.getenv('WEBOS_SESSION_EXCHANGE'))
+                    )
                     if (
-                        not response_tool_calls
+                        not structured_only
+                        and not response_tool_calls
                         and not incomplete
                         and current_form_data.get('tool_choice') != 'none'
                         and current_form_data.get('response_format') in (None, {'type': 'text'})
@@ -6278,6 +6283,8 @@ async def streaming_chat_response_handler(response, ctx):
                         }
                         responses_api_tool_calls = []
                         for item in output:
+                            if structured_only and item.get('recovered_from_text'):
+                                continue
                             call_id = item.get('call_id') or item.get('id') or output_id('fc')
                             if item.get('type') == 'function_call' and call_id not in handled_call_ids:
                                 arguments = item.get('arguments', '{}')

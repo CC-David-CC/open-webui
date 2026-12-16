@@ -250,9 +250,38 @@ _CALL_BLOCK = re.compile(r'<tool_call>(.*?)</tool_call>|<function=([\w.\-]+)>(.*
 _PARAMETER = re.compile(r'<parameter=([\w.\-]+)>(.*?)</parameter>', re.DOTALL)
 
 
+def requires_structured_tools(metadata, specs, *, webos_enabled):
+    """Disable prose recovery for WebOS chat, even with only attachments or builtins."""
+    session = metadata.get('session_id')
+    if (
+        webos_enabled and session and not str(session).startswith('automation:')
+        and not metadata.get('automation_id') and not metadata.get('internal')
+    ):
+        return True
+
+    def browser_tool(tool):
+        if not isinstance(tool, dict):
+            return False
+        spec = tool.get('spec') or tool.get('function') or tool
+        return (
+            tool.get('type') == 'webos'
+            or str(tool.get('tool_id', '')).startswith('webos:')
+            or (isinstance(spec, dict) and str(spec.get('name', '')).startswith('webos_'))
+        )
+
+    # Deferred tools may only appear in the provider payload through a
+    # generic dispatcher such as call_tool. Check their actual registry.
+    tools = metadata.get('tools')
+    if isinstance(tools, dict) and any(
+        str(name).startswith('webos_') or browser_tool(tool) for name, tool in tools.items()
+    ):
+        return True
+    return any(browser_tool(spec) for spec in specs or [])
+
+
 def recover_tool_calls(text, allowed_names):
     """Recover a message consisting ONLY of complete call wrappers; examples and prose stay text."""
-    if not isinstance(text, str) or len(text) > 65_536:
+    if not allowed_names or not isinstance(text, str) or len(text) > 65_536:
         return []
     calls, cursor = [], 0
     for match in _CALL_BLOCK.finditer(text):
@@ -274,7 +303,9 @@ def recover_tool_calls(text, allowed_names):
                     end = parameter.end()
                 if body[end:].strip():
                     return []
-            if name not in allowed_names:
+            # Desktop commands require native structured calls. The paged
+            # webos_execute entry point carries the same authority.
+            if not isinstance(name, str) or name.startswith('webos_') or name not in allowed_names:
                 return []
             arguments = parse_arguments(arguments)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
