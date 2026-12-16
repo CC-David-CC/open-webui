@@ -4485,6 +4485,10 @@
 			captureUsageCheckpoint(message);
 		}
 
+		if (Array.isArray(data.webosSources)) {
+			message.webosSources = data.webosSources;
+			message.webosNotice = data.webosNotice;
+		}
 		if (context_breakdown) {
 			message.contextBreakdown = context_breakdown;
 		}
@@ -5027,6 +5031,11 @@
 			bridge: bridgeRequest = null
 		}: { _raw?: boolean; bridge?: { userMessageId: string; modelId: string } | null } = {}
 	): Promise<BridgeSubmission> => {
+		if (!bridgeRequest && !embedded && sessionStorage.webosParent && window.parent !== window &&
+			/^\/(open|weather|files|calculate)(?:[ \t]+[^\r\n]+)?$/i.test(userPrompt.trim())) {
+			window.parent.postMessage({ type: 'webos:direct-command', text: userPrompt }, sessionStorage.webosParent);
+			return { status: 'rejected' };
+		}
 		if (embedded && onBeforeNoteSubmit) {
 			try {
 				await onBeforeNoteSubmit();

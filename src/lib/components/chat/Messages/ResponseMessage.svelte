@@ -1,4 +1,31 @@
 <script lang="ts">
+	let sourceText = '';
+	type SourceLink = {label: string; line: number};
+	function renderReferences(text: string, links?: SourceLink[]) {
+		if (!links || !text) return text;
+		return text.replace(/\[\[([^\]\n]+)\]\]/g, (_, label) => {
+			const index = links.findIndex(hit => hit.label === label);
+			return index === -1 ? '(unverified source)' : '(Source ' + (index + 1) + ')';
+		});
+	}
+	function sourceOutput(output: OutputItem[] | undefined, links?: SourceLink[]) {
+		if (!links || !output) return output;
+		return output.map(item => {
+			if (item.type !== 'message' || !Array.isArray(item.content)) return item;
+			return {...item, content: item.content.map(part =>
+				typeof part.text === 'string' ? {...part, text: renderReferences(part.text, links)} : part
+			)};
+		});
+	}
+	async function openWebOSSource(label: string) {
+		const target = chatId;
+		const result = await fetch('/api/v1/webos/source/' + encodeURIComponent(target) + '/' + encodeURIComponent(label), {
+			headers: { Authorization: 'Bearer ' + localStorage.token }, cache: 'no-store'
+		});
+		const source = result.ok ? await result.json() : null;
+		if (chatId === target) sourceText = source ? source.name + ' · line ' + source.line + '\n' + source.text : 'Source changed or access ended.';
+	}
+
 	import WebOSReceipt from '../WebOSReceipt.svelte';
 	import EditPencilIcon from '$lib/components/layout/Sidebar/icons/EditPencil.svelte';
 	import CopyIcon from '$lib/components/layout/Sidebar/icons/Copy.svelte';
@@ -76,6 +103,8 @@
 	const { audioQueue, models } = getChatContext();
 
 	interface MessageType {
+		webosSources?: SourceLink[];
+		webosNotice?: string;
 		user_id?: string;
 		id: string;
 		model: string;
@@ -972,8 +1001,8 @@
 									{chatId}
 									{onOpenArtifacts}
 									messageId={message.id}
-									content={message.content ?? ''}
-									output={message.output}
+									content={renderReferences(message.content ?? '', message.webosSources)}
+									output={sourceOutput(message.output, message.webosSources)}
 									sources={citationSources}
 									floatingButtons={message?.done &&
 										!readOnly &&
@@ -1034,6 +1063,14 @@
 							{/if}
 
 							<WebOSReceipt chat={chatId} message={message.id} done={message.done} />
+							{#if message.webosNotice}<p>{message.webosNotice}</p>{/if}
+							{#each message.webosSources ?? [] as hit, i}
+								<button class="text-sm underline mr-2" on:click={() => openWebOSSource(hit.label)}>Source {i+1} · line {hit.line}</button>
+							{/each}
+							{#if sourceText}
+								<blockquote class="whitespace-pre-wrap">{sourceText}</blockquote>
+								<button on:click={() => sourceText = ''}>Close source</button>
+							{/if}
 							{#if !compacting && !message.done && !message.error && (hasResponseContent || !hasVisibleStatus)}
 								<div class="text-[0.90625rem] leading-relaxed">
 									<span

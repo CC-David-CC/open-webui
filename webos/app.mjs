@@ -1,6 +1,6 @@
 // Each turn sees only commands registered by windows on this desktop.
 // Keep the registry and document bindings in the parent frame.
-export function desktopCommands(registry, valid) {
+export function desktopCommands(registry, valid, confirm) {
   const snapshots = new Map();
   return async (action, request) => {
     if (!valid() || !registry) return null;
@@ -17,6 +17,13 @@ export function desktopCommands(registry, valid) {
     const command = snapshots.get(request.id)?.[request.index];
     if (!command) return {error:'Desktop command expired.'};
     const {appId,windowId,id,documentToken} = command;
+    if (request.confirm) {
+      const args = JSON.stringify(request.args);
+      if (!confirm || !args || args.length > 2000 ||
+          !await confirm('Run '+id+' in '+appId+'?', {title:'Confirm desktop command',
+            items:[args],requireTrustedClick:true,confirmLabel:'Run'}) || !valid())
+        return {error:'Command was not approved.'};
+    }
     if (!registry.list().some(c => c.appId === appId && c.windowId === windowId &&
           c.id === id && c.documentToken === documentToken)) {
       return {error:'Window closed or document changed. Request a fresh list on the next turn.'};
@@ -58,13 +65,16 @@ export function mount(host) {
     frame.title = 'Open WebUI';
     frame.style.cssText = 'width:100%;height:100%;flex:1;min-height:0;border:0';
     frame.referrerPolicy = 'no-referrer';
-    const commands = desktopCommands(window.codiDesktopCommands, valid);
-    let launched = false;
+    const commands = desktopCommands(window.codiDesktopCommands, valid,
+      (message,options)=>host.ui?.confirm?.(message,{...options,signal:host.signal}));
+    let launched = false, bar;
     const receive = event => {
       if (event.origin !== origin || event.source !== frame.contentWindow || !valid()) return;
       if (!launched && event.data === 'open-webui-ready') {
         launched = true;
         frame.contentWindow.postMessage({ticket}, origin);
+      } else if (launched && event.data?.type === 'webos:direct-command') {
+        void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' && event.ports.length === 1) {
         const port = event.ports[0];
         commands(event.data.action,event.data.request).catch(() => null)
@@ -74,6 +84,16 @@ export function mount(host) {
     window.addEventListener('message', receive, {signal:host.signal});
     frame.src = origin + '/webos/start';
     element.replaceChildren(frame);
+    const selected = () => new Promise(resolve => {
+      const {port1,port2} = new MessageChannel();
+      const timer = setTimeout(()=>{port1.close();resolve({});},1000);
+      port1.onmessage = e => {clearTimeout(timer);port1.close();resolve(valid()?e.data:{});};
+      frame.contentWindow.postMessage('webos:assistant-selection',origin,[port2]);
+    });
+    if (host.chatAssistantBar) {
+      bar = host.chatAssistantBar(host,ctx,valid,'open-webui',selected);
+      element.prepend(bar);
+    }
   })();
   return {element, ready, dispose() { element.replaceChildren(); }};
 }

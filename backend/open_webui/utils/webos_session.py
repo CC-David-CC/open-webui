@@ -100,6 +100,7 @@ addEventListener('message',async e=>{
  const auth=await r.json();
  if(localStorage.webosOwner!==auth.id){localStorage.clear(); sessionStorage.clear()}
  localStorage.webosOwner=auth.id;
+ sessionStorage.webosParent=origin;
  localStorage.token=auth.token;
  location.replace('/');
 });
@@ -147,6 +148,14 @@ parent.postMessage('open-webui-ready',origin);
         for turn in result['turns']:
             turn['message'] = ids.get(turn['turn'])
         return result
+
+    @app.get('/api/v1/webos/source/{chat_id}/{label}')
+    async def source(chat_id: str, label: str, user=Depends(get_verified_user)):
+        from open_webui.utils.webos_context import context
+        if os.getenv('WEBOS_ASSISTANT') != '1' or len(label) != 24 or not label.isalnum():
+            raise HTTPException(404)
+        return Response(content=json.dumps(await context(user, chat_id, label=label)),
+                        media_type='application/json', headers={'Cache-Control': 'private, no-store'})
 
     @app.middleware('http')
     async def guard(request, call_next):

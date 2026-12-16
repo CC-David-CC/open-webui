@@ -17,10 +17,11 @@ def attachment_ids(messages, files):
     }
 
 
-def attached_only(function, ids):
+def attached_only(function, ids, reload_ids=None):
     async def run(**params):
         path = params.get('file_id') or params.get('path') or ''
-        if path.removeprefix('/api/v1/files/').removesuffix('/content') not in ids:
+        allowed = ids if reload_ids is None else ids.intersection(await reload_ids())
+        if path.removeprefix('/api/v1/files/').removesuffix('/content') not in allowed:
             return json.dumps({'error': 'Select an attachment from this conversation.'})
         return await function(**params)
     return run
@@ -35,7 +36,7 @@ def tool(name, description, parameters, function):
     }
 
 
-async def open_commands(caller, session_id):
+async def open_commands(caller, session_id, *, confirm=False):
     async def rpc(action, request=None):
         data = dict(session_id=session_id, origin=os.environ['WEBOS_PARENT_ORIGIN'], action=action, request=request)
         try:
@@ -62,7 +63,10 @@ async def open_commands(caller, session_id):
         names[name] = index
 
     async def invoke(index, args):
-        result = await rpc('execute', dict(id=snapshot['id'], index=index, args=args))
+        request = dict(id=snapshot['id'], index=index, args=args)
+        if confirm:
+            request['confirm'] = True
+        result = await rpc('execute', request)
         if result is None:
             return json.dumps({'error': 'Desktop disconnected. Outcome unknown. Do not repeat this action.'})
         return json.dumps(result, ensure_ascii=False)

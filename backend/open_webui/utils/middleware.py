@@ -2555,10 +2555,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         if message.get('role') == 'assistant' and isinstance(output, list):
             message['output'] = strip_tool_images(message['output'], model)
 
+    shared_context = bool(webos_turn and os.getenv('WEBOS_ASSISTANT') == '1'
+                          and chat and chat.user_id == user.id and is_saved_chat_id(chat_id))
     if webos_turn:
         from open_webui.utils.webos_commands import attachment_ids
         webos_files = attachment_ids(form_data.get('messages', []), form_data.get('files'))
-        metadata['include_file_context'] = bool(webos_files and chat and chat.user_id == user.id)
+        metadata['include_file_context'] = bool(not shared_context and webos_files and chat and chat.user_id == user.id)
 
     form_data['messages'] = process_messages_with_output(
         form_data.get('messages', []),
@@ -3203,7 +3205,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         if webos_turn:
             from open_webui.utils.webos_commands import attached_only, open_commands
 
-            commands = await open_commands(event_caller, metadata['session_id'])
+            commands = await open_commands(event_caller, metadata['session_id'],
+                                           confirm=bool(shared_context and webos_files))
             tools_dict.update(commands)
             selected = {'ask_user', 'write_todos'} if commands else set()
             if webos_files:
@@ -3213,7 +3216,12 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                 for name in sorted(selected.intersection(available)):
                     item = available[name]
                     if name in ('view_file', 'display_file'):
-                        item['callable'] = attached_only(item['callable'], webos_files)
+                        reload_ids = None
+                        if shared_context:
+                            from open_webui.utils.webos_context import permitted_files
+                            async def reload_ids():
+                                return await permitted_files(user, chat_id, webos_files)
+                        item['callable'] = attached_only(item['callable'], webos_files, reload_ids)
                     tools_dict[name] = item
 
         await filter_user_terminal_tools(request, user, tools_dict, metadata, extra_params)
@@ -3276,7 +3284,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     file_context_enabled = is_file_context_enabled(model, metadata)
 
-    if file_context_enabled:
+    if file_context_enabled and not shared_context:
         try:
             form_data, flags = await chat_completion_files_handler(request, form_data, extra_params, user)
             sources.extend(flags.get('sources', []))
@@ -3404,6 +3412,20 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             convert_output_to_messages(initial_output, raw=True, reasoning_format=get_reasoning_format(model))
         )
     metadata['initial_output'] = initial_output
+
+    if shared_context:
+        from open_webui.utils.webos_context import context
+        question = metadata.get('base_user_prompt') or ''
+        shared = await context(user, chat_id, webos_files, question=question)
+        if shared['preferences']:
+            form_data['messages'] = add_or_update_system_message(
+                shared['preferences'], form_data['messages'], append=True)
+        if shared['evidence']:
+            form_data['messages'].insert(-1, {'role': 'user', 'content': shared['evidence']})
+        if shared['links'] or shared['notice']:
+            details = {'webosSources': shared['links'], 'webosNotice': shared['notice']}
+            await Chats.upsert_message_to_chat_by_id_and_message_id(chat_id, metadata['message_id'], details, touch=False)
+            await event_emitter({'type': 'chat:completion', 'data': details})
 
     message_id = metadata.get('message_id')
     if message_id and (is_saved_chat_id(chat_id) or is_temporary_chat_id(chat_id)):
