@@ -2392,6 +2392,8 @@ async def prepare_editor_review(metadata, user):
 
 async def prepare_conversion_payload(metadata, form_data, user, model):
     """Isolate this saved foreground turn from retrieval, other tools and replay."""
+    from open_webui.socket.main import get_user_id_from_session_pool
+    from open_webui.utils import webos_session
     from open_webui.utils.webos_commands import (
         CONVERSION_GUIDANCE, conversion_request, open_commands, reserve_conversion,
     )
@@ -2405,7 +2407,21 @@ async def prepare_conversion_payload(metadata, form_data, user, model):
             or form_data.get('regeneration_prompt') or form_data.get('machine_id')):
         return None
 
+    # A reply can arrive while the originating socket or sign-in is being
+    # withdrawn. A still-selected message alone does not authorize that reply.
+    owner, session, sid = user.id, webos_session.current.get(), metadata.get('session_id')
+    if not session or not isinstance(sid, str) or not sid:
+        return None
+
+    def signed_in():
+        return (metadata.get('session_id') == sid and metadata.get('user_id') == owner
+                and user.id == owner and webos_session.current.get() is session
+                and session.get('uid') == owner and session.get('expires', 0) > time.monotonic()
+                and any(value is session for value in webos_session.sessions.values()))
+
     async def selected():
+        if not signed_in():
+            return None
         chat = await Chats.get_chat_metadata_by_id(chat_id)
         if (not chat or chat.user_id != user.id or metadata.get('user_id') != user.id
                 or (chat.meta or {}).get('internal') or chat.current_message_id != metadata.get('message_id')):
@@ -2414,6 +2430,8 @@ async def prepare_conversion_payload(metadata, form_data, user, model):
         # A regeneration or parallel response attached to this user message
         # does not inherit a previously listed Files window.
         if not stored or stored.get('childrenIds') != [chat.current_message_id]:
+            return None
+        if await get_user_id_from_session_pool(sid) != owner or not signed_in():
             return None
         return conversion_request(metadata, stored)
 

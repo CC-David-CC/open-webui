@@ -34,6 +34,10 @@ async def exercise(stream, case):
     chat = SimpleNamespace(user_id=user.id, meta={}, current_message_id=metadata['message_id'])
     events, receipts, metered, bound = [], [], [], {}
 
+    session = dict(uid=user.id, expires=time.monotonic()+300)
+    auth = SimpleNamespace(current=SimpleNamespace(get=Mock(return_value=session)), sessions={'fixture':session})
+    socket = SimpleNamespace(get_user_id_from_session_pool=AsyncMock(return_value=user.id))
+
     async def caller(event):
         data = event['data']
         assert data['conversion']==dict(version=1, message=metadata['message_id'], chat=metadata['chat_id'],
@@ -46,6 +50,8 @@ async def exercise(stream, case):
                 chat.current_message_id='another'
             if case=='stale':
                 stored['content']='no'
+            if case=='revoke-ask':
+                auth.sessions.clear()
             if case=='stop-native':
                 raise asyncio.CancelledError()
             return case!='deny'
@@ -54,6 +60,8 @@ async def exercise(stream, case):
         req = data['request']
         assert data['session_id']=='tab' and req['turn']==bound.setdefault('turn',req['turn'])
         if action=='list':
+            if case=='revoke-list':
+                auth.sessions.clear()
             if case=='old-renderer':
                 return listing
             return dict(listing,conversionRenderer=req['turn'],conversionWrapper=None if case=='old' else 1)
@@ -68,6 +76,25 @@ async def exercise(stream, case):
             raise ConnectionError()
         if case=='late':
             metadata['session_id']='other'
+        if case=='logout':
+            auth.sessions.clear()
+        if case=='expiry':
+            session['expires']=time.monotonic()-1
+        if case=='replaced':
+            auth.sessions['fixture']=dict(session)
+        if case=='switched':
+            auth.current.get.return_value=dict(session)
+        if case=='socket':
+            socket.get_user_id_from_session_pool.return_value=None
+        if case=='foreign':
+            socket.get_user_id_from_session_pool.return_value='different'
+        if case=='identity':
+            session['uid']='different'
+        if case=='revoke-during-check':
+            async def last_check(sid):
+                auth.sessions.clear()
+                return user.id
+            socket.get_user_id_from_session_pool.side_effect=last_check
         if case=='private':
             return dict(status='prepared',private='PRIVATE')
         return dict(status='prepared')
@@ -112,16 +139,24 @@ async def exercise(stream, case):
     exec(usage_source[usage_source.index('def usage_counter'):usage_source.index('def convert_ollama_response')],scope)
     subagents=SimpleNamespace(has_upcoming_reply=AsyncMock(return_value=False))
     with patch.dict(os.environ,WEBOS_PARENT_ORIGIN='https://host.invalid'), \
-         patch.dict(sys.modules,{'open_webui.utils.subagents':subagents}):
+         patch.dict(sys.modules,{'open_webui.utils.subagents':subagents, 'open_webui.socket.main':socket}), \
+         patch('open_webui.utils.webos_session',auth,create=True):
         prepare=scope['prepare_conversion_payload']
         form=dict(model='offline', stream=stream, messages=[dict(role='assistant',content='PRIVATE')])
         assert not await prepare(metadata,dict(form,tools=[]),user,{})
         stored['childrenIds'].append('another')
         assert not await prepare(metadata,form,user,{})
         stored['childrenIds'].pop()
+        if case in ('absent','detached'):
+            if case=='absent':
+                auth.current.get.return_value=None
+            else:
+                socket.get_user_id_from_session_pool.return_value=None
+            assert not await prepare(metadata,form,user,{}) and not events
+            return
         ready=await prepare(metadata,form,user,{})
         assert not await prepare(metadata,form,user,{}) and events==['list']
-        if case in ('old','old-renderer'):
+        if case in ('old','old-renderer','revoke-list'):
             assert not ready
             return
         wire=json.dumps({k:v for k,v in ready.items() if k!='metadata'})
@@ -159,17 +194,20 @@ async def exercise(stream, case):
             assert case not in ('stop','stop-native')
             text=ctx['assistant_message']['content']
             assert ('ready in Files' in text)==(case in ('full','ask')), (case,events,text)
+            if case not in ('full','ask'):
+                assert text==commands.NO_CONVERSION, (case,text)
             assert metered[0]['total_tokens']==19 and 'PRIVATE' not in str(metered)
         assert not any(k in str(receipts) for k in (key,digest,path,name,'PRIVATE',bound['turn'])), (stream,case,[r[:900] for r in receipts if any(k in r for k in (key,digest,path,name,'PRIVATE',bound['turn']))][:1])
         expected=['list']
         if case not in ('reserved','duplicate','two','revision','length','recovered'):
             if case!='full':
                 expected.append('ask')
-            if case in ('stale','reply'):
+            if case in ('stale','reply','revoke-ask'):
                 expected.append('cancel-convert')
-            if case not in ('deny','stale','reply','stop-native'):
+            if case not in ('deny','stale','reply','stop-native','revoke-ask'):
                 expected.append('execute')
-                if case in ('stop','lost','late'):
+                if case in ('stop','lost','late','logout','expiry','replaced','switched','socket','foreign',
+                            'identity','revoke-during-check'):
                     expected.append('cancel-convert')
         assert expected==events,(stream,case,events)
 
@@ -213,9 +251,10 @@ async def check():
     await check_boundaries()
     for stream in (False,True):
         for case in ('ask','full','old','old-renderer','deny','stale','reply','stop-native','stop','lost','late','private','reserved',
-                     'duplicate','two','revision','length','recovered'):
+                     'duplicate','two','revision','length','recovered','logout','expiry','replaced','switched',
+                     'socket','foreign','identity','revoke-during-check','absent','detached','revoke-ask','revoke-list'):
             await exercise(stream,case)
-        print('PASS', 'SSE' if stream else 'JSON', 'conversion approval, Stop, replay, stale, invalid calls and privacy')
+        print('PASS', 'SSE' if stream else 'JSON', 'conversion approval, Stop, replay, revoked sessions, stale sockets, invalid calls and privacy')
 
 
 if __name__=='__main__':
