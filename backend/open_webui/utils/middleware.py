@@ -2348,7 +2348,37 @@ def sanitize_tool_pairs(messages: list[dict]) -> list[dict]:
     return sanitized
 
 
-async def process_chat_payload(request, form_data, user, metadata, model):
+async def prepare_blank_commands(metadata, form_data, user, model):
+    """Return None for ordinary chats, {} to finish locally, or one scoped offer."""
+    from open_webui.utils.webos_commands import blank_enabled, blank_request, direct_blank, open_commands
+
+    if not direct_blank(metadata):
+        return None
+    chat_id = metadata.get('chat_id')
+    if (not blank_enabled() or not is_saved_chat_id(chat_id)
+            or metadata.get('user_id') != user.id or not metadata.get('user_message_id')
+            or metadata.get('params', {}).get('function_calling') == 'legacy'
+            or model.get('agent') or model.get('owned_by') == 'router'
+            or form_data.get('stream') is not True or form_data.get('files')
+            or form_data.get('tools') is not None or form_data.get('tool_choice') not in (None, 'auto')
+            or form_data.get('regeneration_prompt') or form_data.get('machine_id')):
+        return {}
+    chat = await Chats.get_chat_metadata_by_id(chat_id)
+    if not chat or chat.user_id != user.id or (chat.meta or {}).get('internal'):
+        return {}
+    stored = await Chats.get_message_by_id_and_message_id(chat_id, metadata['user_message_id'])
+    blank = blank_request(metadata, stored)
+    if not blank or (stored.get('meta') or {}).get('skills_create'):
+        return {}
+    # get_event_call checks the socket owner on each call. Pin its session
+    # and response before downstream chat filters can update metadata.
+    emitter, caller = await get_event_emitter_and_caller(dict(metadata))
+    if not callable(emitter) or not callable(caller):
+        return {}
+    return await open_commands(caller, metadata['session_id'], blank=blank)
+
+
+async def process_chat_payload(request, form_data, user, metadata, model, *, blank_commands=None):
     # Ensure chat_id is always a string — external API clients may omit it.
     if not isinstance(metadata.get('chat_id'), str):
         metadata['chat_id'] = ''
@@ -2395,6 +2425,8 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     is_note_chat = bool(chat and (chat.meta or {}).get('internal') is True and (chat.meta or {}).get('type') == 'note')
     # Resolve WebOS tools separately, with no automatic history or memory access.
     browser_catalog = []
+    blank = None
+    metadata.pop('webos_blank', None)
     webos_turn = (
         os.getenv('WEBOS_SESSION_EXCHANGE') and metadata.get('session_id') and payload_tools is None
         and not metadata.get('automation_id') and not str(metadata['session_id']).startswith('automation:')
@@ -2418,6 +2450,11 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         metadata['citation_source_ids'] = {}
         db_messages = await load_messages_from_db(chat_id, user_message_id, metadata['citation_source_ids'])
         if db_messages:
+            if (blank_commands and webos_turn and chat and chat.user_id == user.id and not is_note_chat
+                    and form_data.get('stream') is True and not form_data.get('files')
+                    and form_data.get('tool_choice') in (None, 'auto')):
+                from open_webui.utils.webos_commands import blank_request
+                blank = blank_request(metadata, db_messages[-1])
             # Continue: frontend sends assistant_message_id when continuing
             # an existing response. Load its content so the LLM sees prior output.
             assistant_message_id = metadata.get('assistant_message_id')
@@ -3209,12 +3246,29 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             from open_webui.utils.webos_commands import attached_only, open_commands
 
             commands = {}
-            if chat and chat.user_id == user.id and not is_note_chat and callable(event_caller):
+            if blank:
+                # The only candidate for this direct user request is a
+                # consent dialog for the chosen editor, never an existing file.
+                metadata['webos_blank'] = True
+                tools_dict = {}
+                inlet_filter_tools = []
+                form_data.pop('tools', None)
+                metadata.pop('tools', None)
+                if not webos_files and callable(event_caller) and blank_commands:
+                    commands = blank_commands
+                    browser_catalog.append((next(iter(commands)), blank[0], 'new-blank', 'new'))
+            elif blank_commands:
+                # The stored turn or its permission context changed after listing.
+                tools_dict = {}
+                inlet_filter_tools = []
+                form_data.pop('tools', None)
+                metadata.pop('tools', None)
+            elif chat and chat.user_id == user.id and not is_note_chat and callable(event_caller):
                 commands = await open_commands(event_caller, metadata['session_id'],
                                                confirm=bool(shared_context and webos_files), catalog=browser_catalog)
             tools_dict.update(commands)
-            selected = {'ask_user', 'write_todos'} if commands else set()
-            if webos_files:
+            selected = {'ask_user', 'write_todos'} if commands and not blank else set()
+            if webos_files and not blank:
                 selected.update({'view_file', 'display_file'})
             if selected:
                 available = await get_builtin_tools(request, extra_params, features, model)
@@ -3243,7 +3297,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
             metadata['tools'] = tools_dict
 
             if metadata.get('params', {}).get('function_calling') != 'legacy':
-                deferred = await apply_tool_search(
+                deferred = set() if blank else await apply_tool_search(
                     form_data, metadata, tools_dict, inlet_filter_tools, extra_params=extra_params
                 )
 
@@ -3259,14 +3313,16 @@ async def process_chat_payload(request, form_data, user, metadata, model):
                     and settings.get('chat.tool_permissions.auto.enable')
                     and settings.get('chat.tool_permissions.auto.engine', '') == ''
                 )
-                add_tool_call_metadata(
-                    tools_dict,
-                    labels=settings.get('chat.tool_call_labels.enable', False),
-                    approval=approval,
-                    language=(metadata.get('variables') or {}).get('{{USER_LANGUAGE}}') or 'English',
-                )
+                if not blank:
+                    add_tool_call_metadata(
+                        tools_dict,
+                        labels=settings.get('chat.tool_call_labels.enable', False),
+                        approval=approval,
+                        language=(metadata.get('variables') or {}).get('{{USER_LANGUAGE}}') or 'English',
+                    )
                 form_data['messages'] = set_tool_approval_prompt(
-                    form_data['messages'], (await get_tool_permissions_auto_config())['prompt'] if approval else None
+                    form_data['messages'],
+                    (await get_tool_permissions_auto_config())['prompt'] if approval and not blank else None,
                 )
 
                 # If the function calling is native, then call the tools function calling handler
@@ -3613,6 +3669,9 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
     requires_approval = await requires_tool_approval(form_data, metadata, tool_call, tool, params)
     if (
         requires_approval
+        # A blank offer is bound to the live dispatcher and cannot be
+        # resumed. Use the existing synchronous approval check below.
+        and not (metadata.get('webos_blank') is True and tool_type == 'webos')
         and is_saved_chat_id(metadata.get('chat_id'))
         and (metadata.get('message_id') or metadata.get('assistant_message_id'))
         and metadata.get('params', {}).get('function_calling') != 'legacy'
@@ -3620,7 +3679,15 @@ async def execute_tool_call(form_data, metadata, event_caller, tool_call, histor
         tool_call['status'] = 'pending'
         raise ToolApprovalRequired
     try:
-        if requires_approval and (
+        if metadata.get('webos_blank') is True and tool_type == 'webos':
+            offer = getattr(tool.get('callable'), 'blank_offer', None)
+            if (not offer or not offer.matches(metadata) or not event_caller
+                    or (requires_approval and not await offer.approve(
+                        metadata, dict(id=tool_call.get('call_id'), name=name, arguments=params)
+                    ))):
+                tool_call['status'] = 'failed'
+                return params, 'Error: tool call was not approved.', tool, tool_type
+        elif requires_approval and (
             not event_caller
             or await event_caller(
                 {
@@ -4468,6 +4535,18 @@ async def non_streaming_chat_response_handler(response, ctx):
     event_emitter = ctx['event_emitter']
 
     response, response_data = get_response_data(response)
+    if metadata.get('webos_blank') is True:
+        # A provider fallback cannot complete the live structured stream.
+        from open_webui.utils.webos_commands import NO_BLANK, blank_usage
+        data = response_data if isinstance(response_data, dict) else {}
+        response_data = dict(usage=blank_usage(data))
+        if data.get('error') or not data:
+            response_data['error'] = {'detail': 'The blank editor request failed.'}
+        else:
+            response_data['choices'] = [dict(index=0, finish_reason='stop',
+                                             message=dict(role='assistant', content=NO_BLANK))]
+        response = (JSONResponse(response_data, status_code=response.status_code, background=response.background)
+                    if isinstance(response, JSONResponse) else response_data)
     if response_data is None:
         return response
 
@@ -4721,6 +4800,16 @@ async def streaming_chat_response_handler(response, ctx):
     )
 
     # Standard streaming response handler
+    if metadata.get('webos_blank') is True and not event_emitter:
+        # The generic no-socket fallback forwards raw SSE. Drain for usage
+        # without enabling a tool or returning the provider's text.
+        from open_webui.utils.webos_commands import release_blank
+        await release_blank(metadata.get('tools'))
+        event_caller = None
+
+        async def event_emitter(event):
+            pass
+
     # event_caller is optional — only needed for direct (client-side) tools
     # and pyodide code interpreter. Server-side tools work without it.
     if event_emitter:
@@ -5425,6 +5514,53 @@ async def streaming_chat_response_handler(response, ctx):
                                 await asyncio.gather(next_line, return_exceptions=True)
 
                     filter_extra_params = {'__body__': current_form_data, **extra_params} if filter_functions else None
+
+                    if metadata.get('webos_blank') is True:
+                        # Never put the provider's text, reasoning, actions or
+                        # errors in output, including the cancellation snapshot.
+                        from open_webui.utils.webos_commands import NO_BLANK, BlankStream, blank_usage
+                        pending = BlankStream()
+                        async for packet in read_lines():
+                            try:
+                                if isinstance(packet, bytes):
+                                    packet = packet.decode('utf-8')
+                                for line in packet.splitlines():
+                                    if not line.strip() or line.startswith((':', 'event:', 'id:')):
+                                        continue
+                                    if not line.startswith('data:'):
+                                        pending.failed = True
+                                        continue
+                                    raw = line[5:].strip()
+                                    if raw == '[DONE]':
+                                        if pending.done:
+                                            pending.failed = True
+                                        pending.done = True
+                                        continue
+                                    data = pending.decode(raw)
+                                    counters = blank_usage(data)
+                                    if counters:
+                                        current_usage = update_usage_snapshot(current_usage, counters)
+                                        usage = merge_usage(prior_usage, current_usage)
+                                    if filter_functions:
+                                        data, _ = await process_filter_functions(
+                                            request=request, filter_context=filter_context,
+                                            filter_functions=filter_functions, filter_type='stream',
+                                            form_data=data, extra_params=filter_extra_params,
+                                        )
+                                    pending.accept(data)
+                            except (asyncio.CancelledError, KeyboardInterrupt):
+                                raise
+                            except Exception:
+                                pending.failed = True
+                        finish_reason, received = pending.complete()
+                        if received:
+                            tool_calls.append(received)
+                        if finish_reason in ('failed', 'incomplete'):
+                            usage = {**(usage or {}), 'incomplete': True}
+                            # The renderer displays errors in place of text.
+                            # Keep the same manual recovery available there.
+                            await emit_message_error(NO_BLANK)
+                        return normalize_usage(current_usage)
 
                     async for line in read_lines():
                         line = line.decode('utf-8', 'replace') if isinstance(line, bytes) else line
@@ -6372,6 +6508,22 @@ async def streaming_chat_response_handler(response, ctx):
                             }
                         )
 
+                if metadata.get('webos_blank') is True:
+                    from open_webui.utils.webos_commands import approve_blank_batch, blank_message
+                    blank_tools = metadata.get('tools') or {}
+                    admitted = approve_blank_batch(blank_tools, tool_calls, finish_reason)
+                    tool_calls.clear()
+                    if (admitted and not final_answer_requested
+                            and (max_tool_call_iterations is None or max_tool_call_iterations > 0)):
+                        # Reuse normal validation, permission and approval.
+                        # Keep the intent out of the replayable tool history.
+                        name, = blank_tools
+                        call = dict(name=name, call_id=output_id('fc'), arguments='{}')
+                        await execute_tool_call(form_data, metadata, event_caller, call, tool_history)
+                    output[:] = [blank_message(blank_tools, output_id('msg'))]
+                    content_parts[:] = [get_output_text(output)]
+                    await emit_output()
+
                 while tool_calls:
                     round_error = stop_reason
                     if max_tool_call_iterations is not None and tool_call_iterations >= max_tool_call_iterations:
@@ -7121,6 +7273,10 @@ async def streaming_chat_response_handler(response, ctx):
                     await event_emitter({'type': 'chat:completion', 'data': {'output': full_output()}})
                 await clear_response_stream(request.app.state.redis, response_stream_run_id)
                 raise
+            finally:
+                if metadata.get('webos_blank') is True:
+                    from open_webui.utils.webos_commands import release_blank
+                    await release_blank(metadata.get('tools'))
 
             if response.background is not None:
                 await response.background()
@@ -7228,7 +7384,7 @@ async def process_chat_response(response, ctx):
         return await non_streaming_chat_response_handler(response, ctx)
 
     # Non standard response
-    if not any(
+    if ctx['metadata'].get('webos_blank') is not True and not any(
         content_type in response.headers['Content-Type']
         for content_type in ['text/event-stream', 'application/x-ndjson']
     ):

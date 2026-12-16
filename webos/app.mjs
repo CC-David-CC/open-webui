@@ -69,6 +69,75 @@ export function desktopCommands(registry, valid, confirm, scope) {
   };
 }
 
+// Only the originating renderer may use or withdraw its one blank offer.
+// Keep these snapshots on a separate dispatcher from ordinary browser tools.
+function blankOffers(host, scope) {
+  const offers = new Map();
+  const token = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+  let dispatch;
+  return async (data, context) => {
+    const {blank, blankRenderer, session_id, action, request, thread} = data;
+    if (!host.assistantCommands || !token(blank?.key) || blank.version !== 1 ||
+        blankRenderer !== blank.key || !thread || thread !== blank.chat ||
+        typeof blank.message !== 'string' || !blank.message ||
+        typeof session_id !== 'string' || !session_id || !token(request?.turn) ||
+        !['document-editor','spreadsheet'].includes(request.explicitBlank) ||
+        context.signal.aborted) return null;
+    const key = blank.key;
+    if (action === 'list') {
+      if (offers.size >= 32 || offers.has(key) || request.id !== undefined) return null;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([context.signal, controller.signal]);
+      const expiry = setTimeout(() => controller.abort(), 60000);
+      const entry = {thread, version:context.version, message:blank.message, session_id,
+        turn:request.turn, app:request.explicitBlank, controller, signal};
+      offers.set(key, entry);
+      signal.addEventListener('abort', () => {
+        clearTimeout(expiry);
+        if (offers.get(key) === entry) offers.delete(key);
+      }, {once:true});
+      try {
+        dispatch ??= host.assistantCommands(scope);
+        const result = await dispatch('list', request, {...context, signal});
+        const c = result?.commands?.[0];
+        if (!signal.aborted && typeof result?.id === 'string' && result.id &&
+            result.commands?.length === 1 && c?.id === 'new-blank' &&
+            c.appId === entry.app && c.windowId === 'new') {
+          entry.snapshot = result.id;
+          return {...result, blankWrapper:key};
+        }
+        return null;
+      } finally {
+        if (!entry.snapshot) controller.abort();
+      }
+    }
+    const entry = offers.get(key);
+    if (!entry || entry.signal.aborted || entry.version !== context.version ||
+        entry.thread !== thread || entry.message !== blank.message || entry.session_id !== session_id ||
+        entry.turn !== request.turn || entry.app !== request.explicitBlank) return null;
+    if (action === 'cancel-blank') {
+      if (request.id === undefined || request.id === entry.snapshot) entry.controller.abort();
+      return null;
+    }
+    if (action !== 'execute' || entry.sent || !entry.snapshot || request.id !== entry.snapshot ||
+        request.index !== 0 || !request.args || typeof request.args !== 'object' ||
+        Array.isArray(request.args) || Object.keys(request.args).length) return null;
+    entry.sent = true;
+    const timer = setTimeout(() => entry.controller.abort(), 30000);
+    try {
+      // A committed editor can still return to this chat after the
+      // one-shot command expires. Navigation grants no command authority.
+      const reply = await dispatch('execute', request, {
+        ...context, navigationSignal:context.signal, signal:entry.signal
+      });
+      return entry.signal.aborted ? null : reply;
+    } finally {
+      clearTimeout(timer);
+      entry.controller.abort();
+    }
+  };
+}
+
 // The app origin comes from the trusted launch service, never a URL parameter.
 export function mount(host) {
   const session = host.session();
@@ -107,6 +176,7 @@ export function mount(host) {
     const commands = host.assistantCommands ? host.assistantCommands(scope) :
       desktopCommands(window.codiDesktopCommands, valid,
         (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), scope);
+    const blank = blankOffers(host, scope);
     let launched = false, loaded = false, bar;
     const clearContext = () => {
       epoch++;
@@ -129,13 +199,17 @@ export function mount(host) {
         clearContext();
       } else if (launched && event.data?.type === 'webos:direct-command') {
         void bar?.runCommand(event.data.text);
-      } else if (launched && event.data?.type === 'webos:commands' && event.ports.length === 1) {
+      } else if (launched && event.data?.type === 'webos:commands' &&
+          (event.ports.length === 1 || event.data.action === 'cancel-blank')) {
         const port = event.ports[0];
         const signal=AbortSignal.any([host.signal,approvals.signal]);
         const context={thread:event.data.thread,version:epoch,signal,turn:event.data.request?.turn};
-        Promise.resolve().then(()=>commands(event.data.action,event.data.request,context)).catch(() => null)
-          .then(result => port.postMessage(valid() && !signal.aborted && context.version===epoch ? result : null))
-          .finally(() => port.close());
+        const {action,request} = event.data;
+        const pending = event.data.blank || request?.explicitBlank || action === 'cancel-blank'
+          ? blank(event.data,context) : Promise.resolve().then(()=>commands(action,request,context));
+        pending.catch(() => null)
+          .then(result => port?.postMessage(valid() && !signal.aborted && context.version===epoch ? result : null))
+          .finally(() => port?.close());
       }
     };
     window.addEventListener('message', receive, {signal:host.signal});

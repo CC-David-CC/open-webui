@@ -1,4 +1,5 @@
 <script>
+	import { awaitBlankThread, cancelBlankRun, clearBlanks, receiveBlank } from '$lib/utils/webosBlank.js';
 	import { setTheme } from '$lib/utils/theme';
 	import {
 		playNotificationSound,
@@ -277,6 +278,7 @@
 		});
 
 		_socket.on('disconnect', (reason, details) => {
+			clearBlanks(_socket);
 			console.log(`Socket ${_socket.id} disconnected due to ${reason}`);
 			socketLost.set(true);
 			disconnectReason = reason;
@@ -485,8 +487,18 @@
 		};
 	};
 
+	const withdrawBlanks = () => clearBlanks();
 	const chatEventHandler = async (event, cb) => {
 		if (event.shared) return;
+		const current = () => ({ socket: $socket, chat: $chatId, user: $user?.id });
+		if (event.data?.type === 'webos:commands' && event.data.data?.blank && event.data.data.action === 'list') {
+			if (!(await awaitBlankThread(event, current))) {
+				if (typeof cb === 'function') cb(null);
+				return;
+			}
+		}
+		if (receiveBlank(event, cb, current)) return;
+		if (event.data?.type === 'chat:runs:cancel') cancelBlankRun(event, current);
 		const chat = $page.url.pathname.includes(`/c/${event.chat_id}`);
 
 		// Skip events from temporary chats that are not the current chat.
@@ -952,7 +964,7 @@
 	};
 
 	$: if (typeof window !== 'undefined' && sessionStorage.webosParent && window.parent !== window) {
-        void $chatId;
+        clearBlanks(null, $chatId);
         window.parent.postMessage('webos:thread-changed', sessionStorage.webosParent);
     }
 
@@ -1099,6 +1111,7 @@
 		// Add event listener for visibility state changes
 		document.addEventListener('visibilitychange', handleVisibilityChange);
 		window.addEventListener('pagehide', handlePageHidden);
+		window.addEventListener('pagehide', withdrawBlanks);
 		window.addEventListener('pageshow', handlePageVisible);
 
 		// Call visibility change handler initially to set state on load
@@ -1120,6 +1133,7 @@
 		let queueUserId = $user?.id;
 		const unsubscribeQueueUser = user.subscribe(async (value) => {
 			if (queueUserId !== value?.id) {
+				clearBlanks();
 				clearFolderStates();
 				cachedChats.clear();
 				pendingChatRequest.set(null);
@@ -1265,6 +1279,7 @@
 			document.removeEventListener('touchend', touchendHandler);
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			window.removeEventListener('pagehide', handlePageHidden);
+			window.removeEventListener('pagehide', withdrawBlanks);
 			window.removeEventListener('pageshow', handlePageVisible);
 			window.removeEventListener('beforeunload', beforeUnloadHandler);
 			unsubscribeQueueUser();
@@ -1294,6 +1309,7 @@
 	};
 
 	onDestroy(() => {
+		clearBlanks();
 		stopTether();
 		bc.close();
 	});

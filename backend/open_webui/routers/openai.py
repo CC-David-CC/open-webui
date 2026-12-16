@@ -1673,6 +1673,18 @@ async def generate_chat_completion(
             timeout=get_client_timeout(stream=is_streaming_request),
         )
 
+        if (r.status >= 400 and webos_session.EXCHANGE and isinstance(metadata, dict)
+                and metadata.get('webos_blank') is True):
+            # A provider may echo the prompt or fabricate an action receipt in
+            # either a JSON or an SSE error. Report status without its body.
+            from open_webui.utils.webos_commands import NO_BLANK
+
+            await publish_model_provider_request_failed(
+                request, actor=user, provider='openai-compatible', base_url=url,
+                status=r.status, requested_model=requested_model,
+            )
+            return JSONResponse(status_code=r.status, content={'detail': NO_BLANK})
+
         # Check if response is SSE
         if 'text/event-stream' in r.headers.get('Content-Type', ''):
             # If the provider returned an error status with SSE content-type,

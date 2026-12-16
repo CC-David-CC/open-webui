@@ -1338,6 +1338,14 @@ async def chat_completion(
             },
         }
 
+        # A queued message can be merged with other text and answered on
+        # another tab's run. Only the submitting foreground turn may ask.
+        if webos_session.EXCHANGE and (queue or len(message_ids) != 1):
+            from open_webui.utils.webos_commands import NO_BLANK, direct_blank
+
+            if direct_blank(metadata):
+                raise HTTPException(status_code=409, detail=NO_BLANK)
+
         if is_new_chat:
             metadata['chat_id'] = str(uuid4())
             if webos_session.EXCHANGE and metadata['user_message_id']:
@@ -1701,6 +1709,12 @@ async def chat_completion(
 
     async def process_chat(request, form_data, user, metadata, model, tasks=None):
         error_detail = None
+        blank_commands = None
+        blank_requested = False
+        if webos_session.EXCHANGE:
+            from open_webui.utils.webos_commands import NO_BLANK, blank_offer, direct_blank, release_blank
+
+            blank_requested = direct_blank(metadata)
         try:
             try:
                 target = (
@@ -1715,6 +1729,25 @@ async def chat_completion(
                     model_controls.get(form_data['model'], {}),
                 )
                 ctx = None
+                if blank_requested:
+                    from open_webui.utils.middleware import prepare_blank_commands
+
+                    blank_commands = await prepare_blank_commands(metadata, form_data, user, model)
+                    if blank_commands is not None:
+                        # No title, routing, tool fallback or provider call if either
+                        # end of this foreground exchange is unavailable.
+                        async def unavailable():
+                            metadata['webos_blank'] = True
+                            unavailable_ctx = await build_chat_response_context(
+                                request, form_data, user, model, metadata, None, []
+                            )
+                            return await process_chat_response(
+                                {'choices': [{'message': {'role': 'assistant', 'content': NO_BLANK}}]},
+                                unavailable_ctx,
+                            )
+
+                        if not blank_commands:
+                            return await unavailable()
                 if is_new_chat:
                     await initialize_machine_directory(
                         request, user, metadata, form_data.get('machine_id'), requested_directory
@@ -1737,10 +1770,20 @@ async def chat_completion(
                 if metadata.get('assistant_message_id') and not is_saved_chat_id(metadata.get('chat_id')):
                     ctx = await build_chat_response_context(request, form_data, user, model, metadata, tasks, [])
                 form_data, metadata, events, paused = await process_chat_payload(
-                    request, form_data, user, metadata, model
+                    request, form_data, user, metadata, model, blank_commands=blank_commands
                 )
                 if paused:
                     return {'status': True, 'chat_id': metadata.get('chat_id'), 'paused': True}
+                if blank_commands:
+                    offer = blank_offer(blank_commands)
+                    if (not offer or not offer.matches(metadata) or metadata.get('webos_blank') is not True
+                            or offer is not blank_offer(metadata.get('tools'))
+                            or form_data.get('stream') is not True
+                            or form_data.get('tool_choice') not in (None, 'auto')
+                            or form_data.get('tools') != [
+                                {'type': 'function', 'function': tool['spec']} for tool in blank_commands.values()
+                            ]):
+                        return await unavailable()
                 # Titled after routing, on the model the router picked.
                 if is_new_chat and tasks and TASKS.TITLE_GENERATION in tasks and model.get('owned_by') == 'router':
                     title_tasks = {TASKS.TITLE_GENERATION: tasks.pop(TASKS.TITLE_GENERATION)}
@@ -1759,9 +1802,11 @@ async def chat_completion(
                 response = await chat_completion_handler(request, form_data, user)
 
                 if isinstance(response, Response) and response.status_code >= 400:
-                    error_detail = get_response_error_detail(response)
+                    error_detail = NO_BLANK if blank_requested else get_response_error_detail(response)
                     if metadata.get('session_id') and metadata.get('chat_id'):
                         return None
+                    if blank_requested:
+                        return JSONResponse(status_code=response.status_code, content={'detail': NO_BLANK})
                     return response
 
                 if ctx is None:
@@ -1793,10 +1838,12 @@ async def chat_completion(
                     pass
                 raise  # re-raise to ensure proper task cancellation handling
             except Exception as e:
-                error_detail = e.detail if isinstance(e, HTTPException) else str(e)
+                error_detail = NO_BLANK if blank_requested else (e.detail if isinstance(e, HTTPException) else str(e))
                 if not (metadata.get('session_id') and metadata.get('chat_id')):
+                    if blank_requested:
+                        raise HTTPException(status_code=502, detail=NO_BLANK) from None
                     raise
-                if isinstance(e, aiohttp.ClientPayloadError):
+                if not blank_requested and isinstance(e, aiohttp.ClientPayloadError):
                     log.error('Model connection closed partway through the reply: %s', error_detail)
                     error_detail = ERROR_MESSAGES.MODEL_CONNECTION_CLOSED
             finally:
@@ -1835,6 +1882,9 @@ async def chat_completion(
                         except Exception:
                             log.exception('Failed to publish chat failed event')
         finally:
+            if blank_commands:
+                # Also covers provider failures before the response handler starts.
+                await release_blank(blank_commands)
             # Clean up MCP clients.  Each client is isolated so one
             # failure doesn't skip the rest.
             #
