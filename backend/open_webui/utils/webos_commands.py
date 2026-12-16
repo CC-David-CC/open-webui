@@ -37,6 +37,9 @@ def tool(name, description, parameters, function):
 
 
 async def open_commands(caller, session_id, *, confirm=False):
+    if not isinstance(session_id, str) or not session_id or session_id.startswith('automation:'):
+        return {}
+
     async def rpc(action, request=None):
         data = dict(session_id=session_id, origin=os.environ['WEBOS_PARENT_ORIGIN'], action=action, request=request)
         try:

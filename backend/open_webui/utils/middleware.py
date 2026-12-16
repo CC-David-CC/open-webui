@@ -2395,6 +2395,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
     # Resolve WebOS tools separately, with no automatic history or memory access.
     webos_turn = (
         os.getenv('WEBOS_SESSION_EXCHANGE') and metadata.get('session_id') and payload_tools is None
+        and not metadata.get('automation_id') and not str(metadata['session_id']).startswith('automation:')
         and metadata.get('params', {}).get('function_calling') != 'legacy'
         and not metadata.get('internal') and not getattr(request.state, 'subagent', False)
     )
@@ -3205,8 +3206,10 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         if webos_turn:
             from open_webui.utils.webos_commands import attached_only, open_commands
 
-            commands = await open_commands(event_caller, metadata['session_id'],
-                                           confirm=bool(shared_context and webos_files))
+            commands = {}
+            if chat and chat.user_id == user.id and not is_note_chat and callable(event_caller):
+                commands = await open_commands(event_caller, metadata['session_id'],
+                                               confirm=bool(shared_context and webos_files))
             tools_dict.update(commands)
             selected = {'ask_user', 'write_todos'} if commands else set()
             if webos_files:

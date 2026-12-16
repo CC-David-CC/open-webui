@@ -26,6 +26,7 @@ async def test():
     for i in range(2):
         commands.append(dict(appId='text', windowId=str(i), id='inspect',
                              description='Inspect', parameters=dict(type='object', properties={})))
+    assert not await open_commands(browser, 'automation:scheduled')
     tools = await open_commands(browser, 'session')
     assert len(tools) == 2
     for i, item in enumerate(tools.values()):

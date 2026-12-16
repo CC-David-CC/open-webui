@@ -544,17 +544,17 @@
 		// because the backend's sio.call blocks waiting for our callback response.
 		if (data?.session_id === $socket.id) {
 			if (type === 'webos:commands' && typeof cb === 'function') {
-				if (window.parent === window || !data.origin) return cb(null);
+				if (window.parent === window || !data.origin || !event.chat_id || event.chat_id !== $chatId) return cb(null);
 				// A one-shot port keeps responses bound to the initiating socket call.
 				const { port1, port2 } = new MessageChannel();
 				const finish = (result) => {
 					clearTimeout(timer);
 					port1.close();
-					cb(result);
+					cb(event.chat_id === $chatId ? result : null);
 				};
 				const timer = setTimeout(() => finish(null), data.action === 'list' ? 1000 : 30000);
 				port1.onmessage = (event) => finish(event.data);
-				window.parent.postMessage({ type, request: data.request, action: data.action }, data.origin, [port2]);
+				window.parent.postMessage({ type, request: data.request, action: data.action, thread: event.chat_id }, data.origin, [port2]);
 				return;
 			}
 			if (type === 'execute:python') {
@@ -951,13 +951,19 @@
 		}
 	};
 
-	onMount(async () => {
-		if (sessionStorage.webosParent && window.parent !== window) {
+	$: if (typeof window !== 'undefined' && sessionStorage.webosParent && window.parent !== window) {
+        void $chatId;
+        window.parent.postMessage('webos:thread-changed', sessionStorage.webosParent);
+    }
+
+    onMount(async () => {
+        if (sessionStorage.webosParent && window.parent !== window) {
 			window.addEventListener('message', (event) => {
 				if (event.source !== window.parent || event.origin !== sessionStorage.webosParent ||
 					event.data !== 'webos:assistant-selection' || !event.ports[0]) return;
-				event.ports[0].postMessage({
-					thread: location.pathname.match(/^\/c\/([a-f0-9-]{36})$/i)?.[1],
+				if (location.pathname !== '/' && !/^\/c\/[a-f0-9-]{36}$/i.test(location.pathname)) return;
+                event.ports[0].postMessage({
+                    thread: location.pathname.match(/^\/c\/([a-f0-9-]{36})$/i)?.[1],
 					selection: window.getSelection()?.toString().slice(0, 401)
 				});
 			});

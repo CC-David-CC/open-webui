@@ -40,12 +40,20 @@ loads and output. Changing the tool list can cause a fresh prompt evaluation.
 
 ## Tools from open windows
 
-The desktop provides `window.codiDesktopCommands`. On each interactive turn
+The desktop provides `window.codiDesktopCommands`. On each interactive turn in an owned, saved chat
 the server asks the originating WebUI socket for its mounted commands.
 The launcher accepts requests only from its own WebUI frame and origin.
 It keeps window and document bindings in the parent, checks the current
 session, and calls the registered handler. A closed window or replaced
-document invalidates that target. There is no new confirmation dialog.
+document invalidates that target. Browser tools start disabled. Assistant can
+enable Calculator for automatic use or offer other open app commands with
+confirmation. The desktop checks the current conversation and permission
+revision before discovery, execution and delivery. Switching chats or revoking
+access invalidates the list and pending replies. Scheduled runs are excluded.
+For commands other than the permitted Calculator operation the desktop asks
+you to review the command, target window and arguments. Select Run to
+approve that invocation. Cancel leaves the target unchanged. The launcher
+rechecks the session and target after approval.
 A registered command may change a document or perform a save. Existing
 application rules still apply. Minimized windows still count as open.
 

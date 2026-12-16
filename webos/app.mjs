@@ -1,15 +1,24 @@
 // Each turn sees only commands registered by windows on this desktop.
 // Keep the registry and document bindings in the parent frame.
-export function desktopCommands(registry, valid, confirm) {
+export function desktopCommands(registry, valid, confirm, scope) {
+  const automatic = c => c.appId==='calculator' && c.id==='calculate';
+  const permitted = (c,p) => !scope || (automatic(c) ? p.calculator===true : p.applications===true);
+  const verify = async (command, context) => {
+    const policy = await scope(context);
+    return valid() && policy && policy.key === command.key && permitted(command, policy);
+  };
   const snapshots = new Map();
-  return async (action, request) => {
+  return async (action, request, context) => {
     if (!valid() || !registry) return null;
     if (action === 'list') {
-      const commands = registry.list();
+      const policy = scope ? await scope(context) : null;
+      if (!valid() || (scope && !policy?.key)) return null;
+      const commands = registry.list().filter(c=>permitted(c,policy));
       if (!commands.length) return null;
       const id = crypto.randomUUID();
       if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value);
-      snapshots.set(id, commands);
+      snapshots.set(id, commands.map(({appId,windowId,id,documentToken}) =>
+        ({appId,windowId,id,documentToken,key:policy?.key})));
       return {id, commands:commands.map(({appId,windowId,id,description,parameters}) =>
         ({appId,windowId,id,description,parameters}))};
     }
@@ -17,24 +26,44 @@ export function desktopCommands(registry, valid, confirm) {
     const command = snapshots.get(request.id)?.[request.index];
     if (!command) return {error:'Desktop command expired.'};
     const {appId,windowId,id,documentToken} = command;
-    if (request.confirm) {
-      const args = JSON.stringify(request.args);
-      if (!confirm || !args || args.length > 2000 ||
-          !await confirm('Run '+id+' in '+appId+'?', {title:'Confirm desktop command',
-            items:[args],requireTrustedClick:true,confirmLabel:'Run'}) || !valid())
-        return {error:'Command was not approved.'};
-    }
-    if (!registry.list().some(c => c.appId === appId && c.windowId === windowId &&
-          c.id === id && c.documentToken === documentToken)) {
-      return {error:'Window closed or document changed. Request a fresh list on the next turn.'};
+    const changed = {error:'Window closed or document changed. Request a fresh list on the next turn.'};
+    const current = () => snapshots.get(request.id)?.[request.index] === command &&
+      registry.list().some(c => c.appId === appId && c.windowId === windowId &&
+        c.id === id && c.documentToken === documentToken);
+    if ((scope && !await verify(command, context)) || !current()) return changed;
+
+    // Approval belongs to the desktop, never to the caller or a previous turn.
+    // Dispatch a fresh copy of the exact arguments presented to the user.
+    const denied = {error:'Command was not approved.'};
+    const auto = scope && automatic(command);
+    if (!auto && typeof confirm !== 'function') return denied;
+    const invalid = {error:'Invalid command arguments. Use a JSON object up to 2,000 characters.'};
+    let args;
+    try {
+      args = JSON.stringify(request.args);
+      if (!args || args.length > 2000 || !args.startsWith('{')) return invalid;
+    } catch {
+      return invalid;
     }
     try {
-      const result = await registry.execute({windowId,command:id,args:request.args,
+      const approved = auto || await confirm('Run '+id+' in '+appId+' (window '+windowId+')?', {
+        title:'Confirm desktop command',items:[args],requireTrustedClick:true,confirmLabel:'Run'
+      });
+      if (!valid()) return null;
+      if (approved !== true) return denied;
+    } catch {
+      return valid() ? denied : null;
+    }
+    if ((scope && !await verify(command, context)) || !current()) return changed;
+    try {
+      const result = await registry.execute({windowId,command:id,args:JSON.parse(args),
         ...(documentToken ? {expectedDocumentToken:documentToken} : {})});
       if (!valid()) return null;
+      if (scope && (!await verify(command, context) || !current())) return null;
       const text = JSON.stringify(result ?? {done:true});
       return text.length <= 65536 ? JSON.parse(text) : {error:'Result too large. Request a smaller range.'};
     } catch (e) {
+      if (scope) return null;
       return valid() ? {error:String(e.message).slice(0,512),committed:e.committed === true} : null;
     }
   };
@@ -65,30 +94,68 @@ export function mount(host) {
     frame.title = 'Open WebUI';
     frame.style.cssText = 'width:100%;height:100%;flex:1;min-height:0;border:0';
     frame.referrerPolicy = 'no-referrer';
+    let epoch=0, approvals=new AbortController();
     const commands = desktopCommands(window.codiDesktopCommands, valid,
-      (message,options)=>host.ui?.confirm?.(message,{...options,signal:host.signal}));
+      (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), async context=>{
+        const {thread,version}=context;
+        if (!thread || version!==epoch || thread!==(await selected()).thread || !valid()) return null;
+        const policy=await ctx.files.request('assistant-tools',{resource:'open-webui',thread});
+        if (!policy?.revision || thread!==(await selected()).thread || version!==epoch || !valid()) return null;
+        return {...policy,key:JSON.stringify([thread,version,policy.revision])};
+      });
     let launched = false, bar;
     const receive = event => {
       if (event.origin !== origin || event.source !== frame.contentWindow || !valid()) return;
       if (!launched && event.data === 'open-webui-ready') {
         launched = true;
         frame.contentWindow.postMessage({ticket}, origin);
+      } else if (launched && event.data === 'webos:thread-changed') {
+        epoch++;
+        approvals.abort();
+        approvals=new AbortController();
+        bar?.clearContext?.();
       } else if (launched && event.data?.type === 'webos:direct-command') {
         void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' && event.ports.length === 1) {
         const port = event.ports[0];
-        commands(event.data.action,event.data.request).catch(() => null)
-          .then(result => port.postMessage(valid() ? result : null)).finally(() => port.close());
+        const context={thread:event.data.thread,version:epoch};
+        commands(event.data.action,event.data.request,context).catch(() => null)
+          .then(result => port.postMessage(valid() && context.version===epoch ? result : null))
+          .finally(() => port.close());
       }
     };
     window.addEventListener('message', receive, {signal:host.signal});
     frame.src = origin + '/webos/start';
     element.replaceChildren(frame);
-    const selected = () => new Promise(resolve => {
+    // Only a reply from the chat can identify a new conversation. A missing
+    // reply must not silently select the defaults shared by every conversation.
+    const selected = () => new Promise((resolve,reject) => {
+      const version=epoch;
+      const unavailable = () => reject(Error('Chat context unavailable. Reopen Assistant.'));
+      if (!launched || !valid() || !frame.contentWindow) return unavailable();
       const {port1,port2} = new MessageChannel();
-      const timer = setTimeout(()=>{port1.close();resolve({});},1000);
-      port1.onmessage = e => {clearTimeout(timer);port1.close();resolve(valid()?e.data:{});};
-      frame.contentWindow.postMessage('webos:assistant-selection',origin,[port2]);
+      const cancel = () => finish(null);
+      const timer = setTimeout(cancel,1000);
+      function finish(data) {
+        clearTimeout(timer);
+        host.signal.removeEventListener('abort',cancel);
+        port1.close();
+        if (version!==epoch || !valid() || !frame.contentWindow || !data || !Object.hasOwn(data,'thread') ||
+            (data.thread !== undefined && (typeof data.thread !== 'string' ||
+              data.thread==='00000000-0000-0000-0000-000000000000' ||
+              !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.thread))) ||
+            (data.selection !== undefined && typeof data.selection !== 'string')) return unavailable();
+        resolve({thread:data.thread,selection:data.selection});
+      }
+      host.signal.addEventListener('abort',cancel,{once:true});
+      port1.onmessage = e => finish(e.data);
+      port1.onmessageerror = cancel;
+      try {
+        frame.contentWindow.postMessage('webos:assistant-selection',origin,[port2]);
+      } catch {
+        port2.close();
+        cancel();
+      }
     });
     if (host.chatAssistantBar) {
       bar = host.chatAssistantBar(host,ctx,valid,'open-webui',selected);
