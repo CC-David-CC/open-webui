@@ -16,7 +16,13 @@ const steps = new Map([
 	['webos_pdfcraft_pdf_inspect_pages', ['PdfCraft', 'Check page details']],
 	['webos_pdfcraft_pdf_go_to_page', ['PdfCraft', 'Go to a page']],
 	['webos_pdfcraft_pdf_rotate_page', ['PdfCraft', 'Rotate a page']],
-	['webos_pdfcraft_pdf_history', ['PdfCraft', 'Undo or redo']]
+	['webos_pdfcraft_pdf_history', ['PdfCraft', 'Undo or redo']],
+	['webos_notebook_notebook_read', ['Python Notebook', 'Read the cell']],
+	['webos_notebook_notebook_write', ['Python Notebook', 'Edit the cell']],
+	['webos_notebook_notebook_run', ['Python Notebook', 'Run the cell']],
+	['webos_notebook_notebook_output', ['Python Notebook', 'Read output']],
+	['webos_terminal_arm64_terminal_send', ['Terminal (ARM64)', 'Send input']],
+	['webos_terminal_arm64_terminal_read', ['Terminal (ARM64)', 'Read the screen']]
 ]);
 
 export function craftLabel(attributes) {

@@ -284,7 +284,7 @@
 			on:keydown={toggleOpenOnKeydown}
 		>
 			<div
-				class="w-full min-w-0 max-w-full font-normal flex items-center gap-1.5 {isActive
+				class="w-full min-w-0 max-w-full font-normal flex items-center gap-1.5 {isActive && !editorLabel
 					? 'shimmer'
 					: ''}"
 			>
@@ -313,7 +313,7 @@
 
 				<!-- Label, with an edit's line counts right after it -->
 				<div class="flex-1 min-w-0 flex items-baseline gap-1.5">
-					<div class="min-w-0 line-clamp-1">
+					<div class="min-w-0 line-clamp-1 {editorLabel ? 'text-base-700 dark:text-base-200' : ''}">
 						<!-- Short label (below md) -->
 						<span class="@md:hidden" title={editorLabel || (displayLabel ? attributes.name : undefined)}
 							>{displayLabel || toolName}</span

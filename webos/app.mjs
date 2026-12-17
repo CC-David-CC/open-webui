@@ -1,9 +1,20 @@
 const craftCommands = Object.freeze({
   wordcraft: ['read-document', 'insert-text', 'format-selection', 'select-text', 'move-cursor', 'word-history'],
   gridcraft: ['grid-read-cells', 'grid-set-cell', 'grid-set-cells', 'grid-format-cells', 'grid-select-cells', 'grid-history'],
-  pdfcraft: ['pdf-inspect-pages', 'pdf-go-to-page', 'pdf-rotate-page', 'pdf-history']
+  pdfcraft: ['pdf-inspect-pages', 'pdf-go-to-page', 'pdf-rotate-page', 'pdf-history'],
+  notebook: ['notebook-read', 'notebook-write', 'notebook-run', 'notebook-output'],
+  'terminal-arm64': ['terminal-send', 'terminal-read']
 });
 const isCraftCommand = item => Object.hasOwn(craftCommands,item?.appId) && craftCommands[item.appId].includes(item.id);
+function scopedCraft(item, index, result) {
+  if (result.craftConsent !== 1 || !isCraftCommand(item)) return false;
+  if (item.appId !== 'notebook' && item.appId !== 'terminal-arm64') return true;
+  const live = result.craftLive;
+  return result.programConsent === 1 && Array.isArray(live) && live.includes(index) &&
+    live.length <= craftCommands[item.appId].length && new Set(live).size === live.length &&
+    live.every(i => Number.isInteger(i) && isCraftCommand(result.commands[i]) &&
+      result.commands[i].appId === item.appId && result.commands[i].windowId === item.windowId);
+}
 const isReviewedApp = id => Object.hasOwn(craftCommands,id) || ['image-editor','replicad'].includes(id);
 
 // Each turn sees only commands registered by windows on this desktop.
@@ -466,7 +477,7 @@ export function mount(host) {
                 if (!isReviewedApp(item?.appId)) return item;
                 if (!guarded || !(item.appId==='image-editor' ? item.id==='inspect-size-v1' :
                     item.appId==='replicad' ? ['inspect-model-v2','set-parameters-v2'].includes(item.id) :
-                    result.craftConsent===1 && isCraftCommand(item))) {
+                    scopedCraft(item,index,result))) {
                   // Preserve unrelated command indices without sharing legacy descriptors.
                   return {appId:item.appId,id:''};
                 }

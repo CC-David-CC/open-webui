@@ -3714,7 +3714,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
     metadata['initial_output'] = initial_output
 
     editor_evidence = ''
-    if shared_context and not (review and review.history_direction):
+    if shared_context and not (review and (review.history_direction or review.program_steps)):
         from open_webui.utils.webos_context import context
         question = metadata.get('base_user_prompt') or ''
         shared = await context(user, chat_id, webos_files, question=question)
@@ -3738,7 +3738,12 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
         from open_webui.utils.webos_commands import browser_guidance
         exposed = {entry.get('function', {}).get('name') for entry in form_data.get('tools') or []}
         guidance = browser_guidance(browser_catalog, exposed)
-        if review and review.live_craft:
+        if review and review.program_steps:
+            # Do not supply file data, saved preferences or earlier turns as code instructions.
+            form_data['messages'] = [dict(role='user', content=review.instruction)]
+            first = next(name for name, _, command, _ in browser_catalog if command == review.program_steps[0])
+            form_data['tool_choice'] = {'type': 'function', 'function': {'name': first}}
+        elif review and review.live_craft:
             review.prepare_copy(browser_catalog, exposed, editor_evidence)
             if selected_tool := review.next_copy_tool():
                 form_data['tool_choice'] = {'type': 'function', 'function': {'name': selected_tool}}
@@ -5836,7 +5841,11 @@ async def streaming_chat_response_handler(response, ctx):
                         # Never put the provider's text, reasoning, actions or
                         # errors in output, including the cancellation snapshot.
                         from open_webui.utils.webos_commands import NO_BLANK, NO_CONVERSION, BlankStream, blank_usage
-                        pending = BlankStream(max_arguments=12288 if restricted else 8192 if converting else 128)
+                        if craft_mode == 'program':
+                            from open_webui.utils.webos_craft import PROGRAM_ARGUMENT_LIMIT
+                            pending = BlankStream(max_arguments=PROGRAM_ARGUMENT_LIMIT)
+                        else:
+                            pending = BlankStream(max_arguments=12288 if restricted else 8192 if converting else 128)
                         async for packet in read_lines():
                             try:
                                 if isinstance(packet, bytes):
@@ -7120,6 +7129,9 @@ async def streaming_chat_response_handler(response, ctx):
                     if craft_mode and (not live_review or live_review.closed or not live_review.completed
                                        or craft_mode == 'history' or stop_reason or live_review.step >= 6):
                         break
+                    # Never send terminal text, cell contents or output back for another action.
+                    if live_review and live_review.program_steps and live_review.step >= len(live_review.program_steps):
+                        break
                     if live_review and live_review.cursor_copy and not live_review.next_copy_tool():
                         # An exact copy and its optional readback have a deterministic
                         # editor receipt. Never bill a further round for a paraphrase.
@@ -7143,6 +7155,11 @@ async def streaming_chat_response_handler(response, ctx):
                             'metadata': metadata,
                         }
 
+                        if live_review and live_review.program_steps:
+                            next_id = live_review.program_steps[live_review.step]
+                            name = next(name for name, tool in registered_tools.items()
+                                        if getattr(tool.get('callable'), 'program_command', None) == next_id)
+                            new_form_data['tool_choice'] = {'type': 'function', 'function': {'name': name}}
                         if live_review and live_review.cursor_copy:
                             # Never carry a forced insert into another round.
                             verify_name = live_review.next_copy_tool()

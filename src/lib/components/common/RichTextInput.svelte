@@ -194,6 +194,7 @@
 
 	import FileHandler from '@tiptap/extension-file-handler';
 	import Typography from '@tiptap/extension-typography';
+	import { launcherHost } from '$lib/utils/webosLauncher.js';
 	import Highlight from '@tiptap/extension-highlight';
 	import Code from '@tiptap/extension-code';
 	import Italic from '@tiptap/extension-italic';
@@ -1019,7 +1020,9 @@
 									highlightAuto: (code: string) => lowlight.highlight('plaintext', code)
 								}
 							}),
-							Typography,
+							// A WebOS prompt can contain executable text. Keep typed quotes,
+							// double dashes and multiplication signs exactly as entered.
+							...(messageInput && id === 'chat-input' && launcherHost() ? [] : [Typography]),
 							TableKit.configure({
 								table: { resizable: true }
 							}),

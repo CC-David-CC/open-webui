@@ -66,6 +66,37 @@ For separate projects you can pair Open WebUI with one file and AI Chat with the
 
 **If something changes mid-request**, check the live bar, the selected document and its contents. Stop prevents later steps and leaves completed changes in place. If necessary, choose Undo. Return to the intended chat, check access and send a fresh request. If chat says it could not confirm the edit, check first so you do not insert the same words twice.
 
+## Use Python Notebook or Terminal (ARM64)
+
+Start a private chat with **Files** empty. Send a short greeting and wait for the reply. Use a practice notebook or an empty terminal prompt. Choose **Sources and tools**, then **Tools** and enable **Ask to use apps** for this conversation.
+
+Opening the app only opens its window. Choose the window under **Live editing** when you want this chat to control it. On a wide screen you can work side by side. On a phone, tap **View** to take over and **Back to chat** to return.
+
+### Try Python
+
+1. Type `/open jupy` and choose **Python Notebook**. Wait for Python to start. Click one code cell you are willing to replace.
+2. Return to the chat and choose **Allow Python control** for that window. This lets chat read, change and run the selected cell and read its text output.
+3. Ask “Replace the selected cell with Python that prints 6 times 7.” Check the code in the notebook. You can edit it by hand.
+4. In Open WebUI, ask “Run the selected cell and show the output.” Look for **42** in the same cell and the reply. In AI Chat, send “Run the selected cell.” Then send “Read the cell output.”
+5. To keep the notebook, use **Save to Files** and check the saved name. An already linked notebook can save changes automatically.
+
+Chat uses the selected code cell in the notebook opened by WebOS. It can return text, including a Python error. Use the notebook itself to see charts and pictures. If a cell is still running, wait for it and ask for its output again. After changing the code, run the cell again for a fresh result.
+
+### Try the terminal
+
+1. Type `/open terminal`. Choose **Terminal (ARM64)** and wait for the prompt. The other Terminal and the X11 desktops have no chat control.
+2. Choose **Allow terminal control** for the right window. Chat can type a line, press Enter and read the text on this terminal screen.
+3. In Open WebUI, ask “In the ARM64 terminal, run a command to show the current date and read the output.” In AI Chat, ask for the command first, then ask “Read the terminal screen.”
+
+A **Sent** message means the terminal received the input. Check the screen to see whether it finished. Scroll the terminal yourself to inspect earlier lines.
+
+### Keep control
+
+- **Choose your own code.** For exact input, put the code between backticks. Try ``Replace this cell with `print(6*7)`.`` or ``In Terminal (ARM64), run `echo $((6*7))` and read the output.`` Both chats check the proposed input against your literal text. For a plain-language request the model chooses the code.
+- **Use one request at a time.** Writing Python and running it are separate requests. Open WebUI can also read back a result in the same reply. AI Chat performs one action per reply. Check the CC receipt for each reply.
+- **Keep private material out.** The current request directs the action. Start fresh without attachments. A program can still use its normal access. Python runs with the notebook’s browser permissions. Commands in the ARM64 guest can change or delete WebOS Files under `/workspace`. Shared text can appear in chat history.
+- **Take over when you want.** Type in the app, use **View** or press **Stop**. Stop disconnects chat and blocks later steps. A command or cell already started can keep running. Use the app to interrupt it. Undo can restore notebook text, but it cannot reverse what code did. Check the app before you retry.
+
 ## A three-question demo
 
 Use these two made-up picnic notices. Save [Picnic A](examples/picnic-a.txt) and [Picnic B](examples/picnic-b.txt) to your device. On GitHub, open each file and choose **Download raw file**. You can also copy the text into separate plain text files.

@@ -272,6 +272,9 @@ async function craftFixture(t) {
       ctx.guardReady=()=>editor.available && editor.windowId===windowId && !ctx.guardSignal.aborted;
     if(action==='list'){
       editor.signal=ctx.guardSignal;
+      if(editor.program)return {id:token(),documentConsent:1,craftConsent:1,
+        programConsent:editor.permission,...(editor.live&&{craftLive:editor.indices??[0,1]}),
+        commands:editor.program.map((id,i)=>({id,appId:editor.app,windowId:i&&editor.second||windowId}))};
       return {id:token(),documentConsent:1,craftConsent:editor.consent??1,
         ...(editor.live && {craftLive:editor.indices??[1,3]}),commands:[
           {appId:'calculator',windowId:'5',id:'calculate'},
@@ -315,6 +318,37 @@ async function craftFixture(t) {
   }
   return {...mounted,editor,turnFixture};
 }
+
+test('program control requires a live selection in the wrapper and renderer',async t=>{
+  const {editor,turnFixture}=await craftFixture(t);
+  for(const [app,program,field] of [
+    ['notebook',['notebook-write','notebook-output'],'source'],
+    ['terminal-arm64',['terminal-send','terminal-read'],'text']
+  ]){
+    for(const change of [{permission:undefined},{permission:true},{indices:[0,0]},{indices:[0,'1']},
+                         {second:'77'},{app:'terminal'},{app:'linux-x11-arm64'}]){
+      Object.assign(editor,{app,program,permission:1,live:true,indices:undefined,second:undefined},change);
+      assert.equal(await turnFixture().rpc('list'),null);
+    }
+    Object.assign(editor,{app,program,permission:1,live:false,indices:undefined,second:undefined});
+    const ordinary=await turnFixture().rpc('list');
+    assert.equal(ordinary.craftRenderer,undefined);
+    assert.equal(ordinary.commands[0].id,'');
+    editor.live=true;
+    const {turn,rpc,ask}=turnFixture(),list=await rpc('list');
+    assert.equal(list.programConsent,1);
+    for(const key of ['craftWrapper','craftRenderer','reviewWrapper','reviewRenderer'])assert.equal(list[key],turn);
+    let accepted=true;
+    assert.equal(ask(0,program[0],value=>{accepted=value;}),null);
+    assert.equal(accepted,false);
+    const first={id:list.id,index:0,args:{[field]:'hello'},craftStep:1};
+    assert.equal(await rpc('execute',{...first,craftStep:2}),null);
+    assert.ok(await rpc('execute',first));
+    assert.equal(await rpc('execute',first),null);
+    assert.ok(await rpc('execute',{id:list.id,index:1,args:{},craftStep:2}));
+  }
+  assert.equal(editor.executions.length,4);
+});
 
 test('live Craft shares a six-step sequence across commands on the selected window and rejects skipped or repeated steps',async t=>{
   const {editor,turnFixture,state}=await craftFixture(t);

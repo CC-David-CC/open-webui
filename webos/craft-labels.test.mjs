@@ -6,8 +6,8 @@ function call(name) {
 	return { type: 'tool_calls', name, tool_type: 'webos', tool_id: 'webos:' + name };
 }
 
-test('only the 16 known editor actions get a display name from a matching WebOS tool', () => {
-	for (const [app, actions] of [
+test('only the 22 known actions get a display name from a matching WebOS tool', () => {
+	for (const [app, actions, key = app.toLowerCase()] of [
 		[
 			'WordCraft',
 			'read_document insert_text format_selection select_text move_cursor word_history'
@@ -16,10 +16,12 @@ test('only the 16 known editor actions get a display name from a matching WebOS 
 			'GridCraft',
 			'grid_read_cells grid_set_cell grid_set_cells grid_format_cells grid_select_cells grid_history'
 		],
-		['PdfCraft', 'pdf_inspect_pages pdf_go_to_page pdf_rotate_page pdf_history']
+		['PdfCraft', 'pdf_inspect_pages pdf_go_to_page pdf_rotate_page pdf_history'],
+		['Python Notebook', 'notebook_read notebook_write notebook_run notebook_output', 'notebook'],
+		['Terminal (ARM64)', 'terminal_send terminal_read', 'terminal_arm64']
 	]) {
 		for (const action of actions.split(' ')) {
-			const item = call('webos_' + app.toLowerCase() + '_' + action);
+			const item = call('webos_' + key + '_' + action);
 			assert.ok(craftLabel(item).startsWith(app + ' · '));
 			assert.doesNotMatch(craftLabel(item), /webos_|_/);
 			assert.equal(craftLabel({ ...item, tool_type: 'custom' }), '');

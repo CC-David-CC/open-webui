@@ -12,7 +12,7 @@ from open_webui.utils import webos_craft as craft
 IMAGE = 'inspect-size-v1'
 READ = 'inspect-model-v2'
 CHANGE = 'set-parameters-v2'
-APPS = ('image-editor', 'replicad') + craft.APPS
+APPS = ('image-editor', 'replicad') + craft.ALL_APPS
 ERROR = 'Desktop review was not confirmed. Do not retry this action.'
 MAX = 2**53 - 1
 FIELDS = {
@@ -61,7 +61,7 @@ def valid_model(value):
 
 
 def valid_result(command, result, args):
-    if command in craft.SCHEMAS:
+    if command in craft.ALL_SCHEMAS:
         return craft.valid_result(command, result, args)
     if not isinstance(result, dict) or type(result.get('dirty')) is not bool:
         return False
@@ -110,6 +110,8 @@ class Review:
         self.source_ids, self.instruction = frozenset(), ''
         self.craft_mode = self.expected = None
         self.confirmed, self.completed, self.checked = [], [], False
+        self.program_steps = ()
+        self.program_cell = None
         self.writes = set()
         self.history_direction = None
 
@@ -147,6 +149,12 @@ class Review:
     def record(self, command, args, result):
         """Keep bounded facts for the final reply. Do not replay provider claims."""
         self.completed.append(command)
+        if command in craft.PROGRAM_SCHEMAS:
+            self.confirmed.append(craft.program_receipt(command, result))
+            self.program_cell = result.get('cell')
+            if command == 'notebook-run' and result['status'] == 'running':
+                self.program_steps = self.program_steps[:1]
+            return
         if command in craft.READ_ACTIONS:
             if self.expected:
                 kind, value = self.expected
@@ -185,6 +193,13 @@ class Review:
     def receipt(self):
         # Saved state and checks come from exact editor results. Text and
         # filenames are not echoed into Markdown or presented as instructions.
+        if self.program_steps:
+            facts = list(self.confirmed)
+            if self.step > len(self.completed):
+                facts.append('The last action was not confirmed. Check the selected program before trying again.')
+            elif len(self.completed) < len(self.program_steps):
+                facts.append('No readback was confirmed.' if facts else 'No program action was confirmed.')
+            return ' '.join(facts)
         if self.step > len(self.completed):
             prior = ' '.join(self.confirmed)
             return ((prior + ' ' if prior else '') +
@@ -244,6 +259,12 @@ class Review:
                 return False
             if item['id'] == 'read-document' and args.get('scope') != 'body':
                 return False
+        if item['appId'] in craft.PROGRAMS:
+            return (index in self.live_craft and not self.source_ids and self.craft_mode == 'program'
+                    and self.step == len(self.completed) and self.step < len(self.program_steps)
+                    and self.program_steps[self.step] == item['id']
+                    and craft.program_steps(self.instruction, item['appId'])[:len(self.program_steps)] == self.program_steps
+                    and craft.permitted_program_args(item['id'], args, self.instruction))
         if item['appId'] in craft.APPS:
             return (craft.valid_args(item['id'], args)
                     and (item['id'] not in craft.HISTORY or (self.history_direction == args.get('direction')
@@ -313,11 +334,16 @@ class Review:
             if (not valid_result(item['id'], result, args) or not await self.live()
                     or time.monotonic() >= expires):
                 return error
+            if self.program_cell is not None and result.get('cell') != self.program_cell:
+                return error
             if item['id'] == READ:
                 self.inspected[item['windowId']] = (result['revision'], started + 28)
             if index in self.live_craft:
                 self.record(item['id'], args, result)
             success = True
+            if self.program_steps:
+                # Even legacy tool rendering must not interpret program text as markup.
+                return json.dumps(result).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
             return json.dumps(result)
         except Exception:
             return error

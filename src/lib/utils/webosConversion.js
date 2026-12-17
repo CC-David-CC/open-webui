@@ -44,9 +44,20 @@ const reviews = new Map();
 const craftCommands = Object.freeze({
 	wordcraft: ['read-document', 'insert-text', 'format-selection', 'select-text', 'move-cursor', 'word-history'],
 	gridcraft: ['grid-read-cells', 'grid-set-cell', 'grid-set-cells', 'grid-format-cells', 'grid-select-cells', 'grid-history'],
-	pdfcraft: ['pdf-inspect-pages', 'pdf-go-to-page', 'pdf-rotate-page', 'pdf-history']
+	pdfcraft: ['pdf-inspect-pages', 'pdf-go-to-page', 'pdf-rotate-page', 'pdf-history'],
+	notebook: ['notebook-read', 'notebook-write', 'notebook-run', 'notebook-output'],
+	'terminal-arm64': ['terminal-send', 'terminal-read']
 });
 const isCraftCommand = item => Object.hasOwn(craftCommands,item?.appId) && craftCommands[item.appId].includes(item.id);
+function scopedCraft(item, index, result) {
+	if (result.craftConsent !== 1 || !isCraftCommand(item)) return false;
+	if (item.appId !== 'notebook' && item.appId !== 'terminal-arm64') return true;
+	const live = result.craftLive;
+	return result.programConsent === 1 && Array.isArray(live) && live.includes(index) &&
+		live.length <= craftCommands[item.appId].length && new Set(live).size === live.length &&
+		live.every(i => Number.isInteger(i) && isCraftCommand(result.commands[i]) &&
+		  result.commands[i].appId === item.appId && result.commands[i].windowId === item.windowId);
+}
 const questions = {
 	'read-document': 'Ask Desktop to review sharing an excerpt from WordCraft?',
 	'insert-text': 'Review proposed text in WordCraft?',
@@ -149,7 +160,7 @@ export function editorReview(event, current) {
 				const commands = new Map();
 				if (result.reviewWrapper === turn && result.documentConsent === 1 && Array.isArray(result.commands)) {
 					result.commands.forEach((c, index) => {
-						if ((result.craftWrapper === turn && result.craftConsent === 1 && isCraftCommand(c)) ||
+						if ((result.craftWrapper === turn && scopedCraft(c, index, result)) ||
 							(c?.appId === 'image-editor' && c.id === 'inspect-size-v1') ||
 							(c?.appId === 'replicad' && ['inspect-model-v2', 'set-parameters-v2'].includes(c.id))) {
 							commands.set(index, c.id);
@@ -189,7 +200,7 @@ export function bindReviewConfirmation(event, cb, dismiss) {
 	const { interaction_id, session_id, review, index, tool_call } = event.data.data;
 	const entry = reviews.get(review);
 	const command = entry?.commands?.get(index);
-	if (!command || command !== tool_call?.name || entry.close || entry.used.has(index) ||
+	if (!command || !Object.hasOwn(questions, command) || command !== tool_call?.name || entry.close || entry.used.has(index) ||
 		entry.chat !== event.chat_id || entry.message !== event.message_id || !activeReview(entry) ||
 		!interaction_id || entry.session !== session_id || entry.asked === index) {
 		cb(false);

@@ -301,6 +301,9 @@
 	})();
 
 	$: editorSummary = codeInterpreterCount === 0 ? craftSummary(tokens) : '';
+	$: summaryColor = editorSummary
+		? 'text-base-700 dark:text-base-200'
+		: 'text-base-400 dark:text-base-500';
 	$: prefixText = hasActiveDetails ? $i18n.t('Exploring') : $i18n.t('Explored');
 	$: toolLabels = tokens
 		.filter((token) => token.attributes?.type === 'tool_calls')
@@ -382,18 +385,21 @@
 				<div class="flex-1 {editorSummary ? 'line-clamp-2' : 'line-clamp-1'}">
 					{#if groupLabel}
 						<span
-							class="text-base-400 dark:text-base-500 {hasActiveDetails ? 'shimmer' : ''}"
+							class="{summaryColor} {hasActiveDetails && !editorSummary ? 'shimmer' : ''}"
 							title={editorSummary || `${prefixText} ${summaryText}`}>{groupLabel}</span
 						>
 					{:else if actionText}
 						<span class="text-base-500 {hasActiveDetails ? 'shimmer' : ''}">{actionText}</span>
 						{#if summaryText}
-							<span class="text-base-400 dark:text-base-500">{summaryText}</span>
+							<span class={summaryColor}>{summaryText}</span>
 						{/if}
 					{:else}
-						<span class="text-base-500 {hasActiveDetails ? 'shimmer' : ''}">{prefixText}</span>
+						<span
+							class="{editorSummary ? summaryColor : 'text-base-500'} {hasActiveDetails && !editorSummary ? 'shimmer' : ''}"
+							>{prefixText}</span
+						>
 						{#if summaryText}
-							<span class="text-base-400 dark:text-base-500">{summaryText}</span>
+							<span class={summaryColor}>{summaryText}</span>
 						{/if}
 					{/if}
 				</div>
