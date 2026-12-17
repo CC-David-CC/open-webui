@@ -990,12 +990,13 @@
     onMount(async () => {
         if (sessionStorage.webosParent && window.parent !== window) {
 			window.addEventListener('message', (event) => {
+				const settingsOnly = event.data === 'webos:assistant-thread';
 				if (event.source !== window.parent || event.origin !== sessionStorage.webosParent ||
-					event.data !== 'webos:assistant-selection' || !event.ports[0]) return;
+					(!settingsOnly && event.data !== 'webos:assistant-selection') || event.ports.length !== 1) return;
 				if (location.pathname !== '/' && !/^\/c\/[a-f0-9-]{36}$/i.test(location.pathname)) return;
-                event.ports[0].postMessage({
-                    thread: location.pathname.match(/^\/c\/([a-f0-9-]{36})$/i)?.[1],
-					selection: window.getSelection()?.toString().slice(0, 401)
+				const thread = location.pathname.match(/^\/c\/([a-f0-9-]{36})$/i)?.[1];
+				event.ports[0].postMessage(settingsOnly ? { thread } : {
+					thread, selection: window.getSelection()?.toString().slice(0, 401)
 				});
 			});
 		}

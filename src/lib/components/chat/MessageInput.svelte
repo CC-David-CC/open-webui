@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { webosDocuments } from '$lib/utils/webosDocuments.js';
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import type { MachineContext } from '$lib/types';
 	import { estimateRequestTokens, getContextBreakdown } from '$lib/utils/contextUsage';
@@ -164,6 +165,7 @@
 	export let statusHandler: Function = () => {};
 	export let forkHandler: Function | null = null;
 	export let chatId = '';
+	export let webosDocumentScope = false;
 	export let inputId = 'chat-input';
 	export let messagesContainerId = 'messages-container';
 	export let onTemporaryChange: ((value: boolean) => void) | null = null;
@@ -2062,6 +2064,26 @@
 					: 'max-w-[58rem]'} px-2 mx-auto inset-x-0"
 			>
 				<div class="">
+					{#if webosDocumentScope && inputId === 'chat-input' && typeof window !== 'undefined' && window.parent !== window && sessionStorage.webosParent}
+						<dialog
+							aria-label="Add a document"
+							class="m-auto rounded-xl p-5 bg-white dark:bg-gray-900 text-sm dark:text-white max-w-[90%] backdrop:bg-black/40"
+							use:webosDocuments={{
+								chatId, files, chatFiles, history,
+								canAdd: fileUploadEnabled && !disabled && !askUser?.show && selectedModelIds.some(Boolean) &&
+									!getFilesystemUploadMachine($selectedMachineId, $machines),
+								upload: inputFilesHandler,
+								unsupported: () => toast.error('Choose a TXT, Markdown (.md) or DOCX document.')
+							}}
+						>
+							<label class="block font-medium">
+								Add a document to your draft
+								<input type="file" accept=".txt,.md,.docx" class="block my-3 max-w-full file:rounded-lg file:px-3 file:py-2 file:bg-gray-100 file:text-gray-900" />
+							</label>
+							<p>Choose TXT, Markdown (.md) or DOCX. Review your draft before sending.</p>
+							<button type="button" class="mt-3 rounded-lg border px-4 py-2" on:click={(event) => event.currentTarget.closest('dialog')?.close()}>Cancel</button>
+						</dialog>
+					{/if}
 					<input
 						bind:this={filesInputElement}
 						bind:files={inputFiles}

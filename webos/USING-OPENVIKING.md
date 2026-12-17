@@ -1,0 +1,89 @@
+# Try OpenViking in Open WebUI on ksu.codes
+
+OpenViking helps the chat find the part of a document that answers your question. You choose the files. You can also ask ordinary questions with no files at all.
+
+**Start here.** Sign in to the [WebOS desktop](https://ksu.codes/?open=open-webui). To open it from the desktop, choose **APPs**, **Office**, then **Open WebUI**. Use a private chat with a model selected.
+
+On a wide window, look for **Sources and tools** on the right. Choose **Hide** for more writing space. On a phone, tablet or narrow window, tap **Sources and tools** above the chat. Tap **Close** or press Escape to get back to your message. You can resize the window without starting over.
+
+| I want to… | Choose |
+| --- | --- |
+| See which documents are attached | **Files** |
+| Search a document or use saved information | **Settings** |
+| Allow Calculator, ask about Weather or open an app | **Tools** |
+| Change a memory, your instructions or a saved prompt | **Settings**, then **Assistant** |
+
+## A three-question demo
+
+Use these two made-up picnic notices. Save [Picnic A](examples/picnic-a.txt) and [Picnic B](examples/picnic-b.txt) to your device. On GitHub, open each file and choose **Download raw file**. You can also copy the text into separate plain text files.
+
+Ask **exactly the same question** in three **new chats**.
+
+> What is the Juniper Picnic blue ticket code? Use only the attached notice. If the code is missing, reply UNKNOWN. If you find it, give the code and cite the source.
+
+1. **No document.** Choose **New Chat**. Check that **Files** says **No documents attached**. In **Settings**, note your current choices. Turn **Saved information** off and **OpenViking search** on. Send the question. The expected answer is **UNKNOWN**.
+2. **One document.** Choose **New Chat**, then **Files** and **Add a document**. In the prompt inside the chat, choose the file from your device. Select `picnic-a.txt`. On a small screen, reopen **Sources and tools** to check the file. Wait for **In draft**, return to your message and send the same question. Look for **LILAC-482**. Under the answer, select the source for line 9, for example **Source 1 · line 9**. Check the filename and excerpt. Choose **Close source** to return.
+3. **A different document.** Choose **New Chat** again. Add only `picnic-b.txt` and repeat the question. This time, look for **CEDAR-719** and check its source.
+
+Choose **New Chat** and restore your original settings when you finish. Charges depend on model use. Check the CC price and receipts in the chat. Sending another question or using a tool can add to the cost.
+
+A language model can guess or make mistakes. A source link lets you check the text it received. Check the passage itself before relying on an answer. A full-text answer can appear without a passage link.
+
+## Choose what the chat can read
+
+**OpenViking search** looks for relevant passages in supported attachments. A specific question works best. A request for a summary or a whole document can use the full text instead. **Off still allows direct reading** when the text fits. Try a fresh chat with Picnic A and search off to see the difference.
+
+**Saved information** controls whether the chat uses your shared Assistant profile, memories and prompts. You can turn it off independently of document search. Regular conversation history still gives the chat context. For a clean comparison, start a new chat, leave files out and switch saved information off.
+
+Check the label next to **Refresh** before changing a switch.
+
+- **Open WebUI defaults** applies to this app. New chats and conversations without their own choices use the defaults. AI Chat has its own defaults.
+- **This conversation only** applies to the current saved chat. The two information choices are saved together. The two tool choices are also saved together.
+- **Settings unavailable** means the menu could not confirm the choices. Open the intended chat and select **Refresh**. Wait for the actual On or Off labels.
+
+### Manage attachments
+
+- **In draft** means the file is attached to the message you are writing. To detach it, use the small button on the attachment above the message box. Its name for keyboard and screen reader users is **Remove File**. Sending a message is a separate step.
+- **Sent earlier** means an earlier message on this conversation's current path includes the document. Start a new chat to leave it out. Removing a file from a separate list of chat controls can leave that earlier attachment in place.
+- **Uploading** means wait before sending. For **Unavailable**, **Unsupported for search** or a text extraction problem, try a small plain text copy. Use TXT, Markdown (`.md`) or Word (`.docx`). A scan or picture needs readable text.
+- The small-screen count includes attachments even if search cannot use them. The menu lists filenames and states. It cannot guarantee that a file still opens. Access, version and size are checked when needed. If a source has expired or been deleted, choose an accessible file and ask again.
+
+An upload can stay in your account after detaching the file or deleting a chat. To delete an upload, use your **User menu**, **Settings**, **Data Controls**, then **Manage** for files. Select only the intended uploads and review the deletion prompt. Old messages can still contain quoted text. Deleting the upload is separate from deleting that history.
+
+### Remember something for both chat apps
+
+1. Open **Assistant** in the menu, or choose **Office** and **Assistant** on the desktop.
+2. Under **Memories**, enter a harmless example such as “My favorite picnic fruit is a pear.” Choose **Remember**, check the text and confirm.
+3. Start a **New Chat**, turn **Saved information** on and ask “What is my favorite picnic fruit?” Start another **New Chat**, turn it off and repeat the question. Restore your usual default in one more new chat.
+4. Use **Forget** beside the example when you are finished. To see changes made in another window, use **Reload saved settings** in the desktop Assistant.
+
+You can also enter an assistant name and instructions, then choose **Save profile**. Under **Prompt skills**, enter `/brief` as a new command, enter “Answer in one short sentence” as the prompt and choose **Create command**. Start a message with `/brief` to use it while saved information is on. A saved prompt cannot grant file or app access.
+
+## Try the tools
+
+Use a chat without attachments for these examples. Choose **Tools**. Both tool permissions start off.
+
+- **Calculator** lets the chat use Calculator automatically. Try “Use Calculator to multiply 37 by 24.” The answer is **888**.
+- **Ask to use apps** lets chat request an action such as a forecast or a folder listing. Try “Show me the weather in Portland, Maine.” Check the city and what the request will share. Confirm only the actions you want. You can decline.
+- **Open an app yourself** lets you type an app name such as Weather and choose **Open**. Confirm the launch. Opening a window by itself shares no files.
+- Turn a permission off to withdraw it for future actions in the indicated scope. Previously delivered answers and approved changes remain.
+
+For a direct desktop request you can also type `/weather Portland, Maine` or `/files` in the message box. Enable app requests first and review the confirmation. The desktop displays direct results separately. Check the forecast time and any cached-data notice.
+
+## If something is missing
+
+| What you see | What to try |
+| --- | --- |
+| The menu is hidden | Choose **Sources and tools** above the conversation. A wider window shows it beside the chat. |
+| **Add a document** is unavailable | Finish the current reply, close other prompts, select a model and open a private chat. Choose **Refresh**. Check your upload permissions if it stays unavailable. |
+| A reply has no source link | Check **Files** and **OpenViking search**. Ask about a specific detail. A direct read, a summary or a search with no matching passages may have no link. |
+| Too much text | Try one file and a narrower question. Search handles up to 12 documents, 50,000 extracted characters per file and 100,000 in total. Search uses the first 400 characters of the question and up to 256 passages per file. The automatic full-text fallback has a combined 24,000-byte limit. |
+| An old answer mentions a removed document | Start a new conversation without the attachment. Removing access cannot rewrite a past message. |
+| A tool is missing | Try a fresh chat without files, check the two tool permissions and bring the intended app into view. Some commands require an open window and a saved chat. |
+| A switch did not save | Use **Refresh** and check the scope. If you just updated WebOS, save your draft before reloading the desktop and reopening the app. |
+
+## Using AI Chat instead
+
+**AI Chat** has the same **Sources and tools** menu and uses its own conversation history. Choose **Add from My Files** for an existing WebOS document. It starts read-only. **Edit** allows changes to the original. **Pause** suspends access, **Resume** restores reading and **Remove** unshares it without deleting the original. Keep a copy before allowing edits. A file shared with one chat is not automatically attached to another.
+
+This guide covers the signed-in, WebOS-integrated version of Open WebUI on ksu.codes. See the [integration notes](README.md) for the code and local checks.

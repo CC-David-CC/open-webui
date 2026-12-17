@@ -664,6 +664,8 @@
 	// Context inherited at creation is hidden up to this message.
 	let branchPointMessageId: string | null = null;
 	$: contextOnly = !!branchPointMessageId && history.currentId === branchPointMessageId;
+	$: webosDocumentScope = !embedded && tabActive && !loading && !isShared && !$temporaryChat &&
+		($chatId ? chat?.id === $chatId : !chat && !$selectedFolder);
 	$: inputHistory = contextOnly ? { messages: {}, currentId: null } : history;
 
 	let runIds = null;
@@ -6937,6 +6939,7 @@
 										: 'z-10'}"
 								>
 									<MessageInput
+										{webosDocumentScope}
 										{selectedMachineId}
 										machineSelectionEnabled={!machineFixed}
 										disabled={!canUseMachine}
@@ -7069,6 +7072,7 @@
 									class="pb-[max(0.5rem,calc(env(safe-area-inset-bottom)/2))] z-10"
 								>
 									<MessageInput
+										{webosDocumentScope}
 										{selectedMachineId}
 										machineSelectionEnabled={!machineFixed}
 										disabled={!canUseMachine}
@@ -7158,6 +7162,7 @@
 									: 'items-center'}"
 							>
 								<Placeholder
+									{webosDocumentScope}
 									onNewFolderChat={() => tabs?.openFeatureTab('chat')}
 									bind:folderTabActions
 									bind:folderSection

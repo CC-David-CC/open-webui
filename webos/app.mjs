@@ -210,6 +210,114 @@ export function conversionCommands(dispatch) {
   };
 }
 
+// The parent owns the menu. The native upload control and file objects stay in WebUI.
+function documentMenu(bar, frame, origin, valid, signal, selected) {
+  const slot = bar.sources;
+  const make = (tag, text, css) => {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.style.cssText = css;
+    return node;
+  };
+  const note = 'margin:0;font-size:13px;line-height:1.45;color:var(--chat-muted);overflow-wrap:anywhere';
+  const add = make('button','Add a document',
+    'display:block;width:100%;min-height:42px;padding:8px 12px;border-radius:10px;' +
+    'border:1px solid var(--chat-line);background:var(--chat-tint);color:var(--chat-accent);font:inherit;font-weight:600');
+  add.type='button';
+  const panel=make('div','','display:grid;gap:8px;min-width:0;margin-top:10px');
+  panel.setAttribute('aria-live','polite');
+  slot.replaceChildren(add,panel);
+  let channel, timer, ready=false, disposed=false;
+  const allow = enabled => {
+    add.disabled=!enabled;
+    add.style.cursor=enabled?'pointer':'default';
+    add.style.opacity=enabled?'1':'.65';
+  };
+  const clear = () => {
+    clearTimeout(timer);
+    channel?.close();
+    channel=null;
+    allow(false);
+  };
+  const status = text => {
+    clear();
+    bar.setSourceCount?.(null);
+    panel.replaceChildren(make('p',text,note));
+  };
+  const unavailable = () => status('Files are unavailable. Open a private chat in Open WebUI and try Refresh.');
+  const contextReady = () => {
+    if (!ready && !disposed && valid()) {
+      ready=true;
+      bar.contextReady?.();
+    }
+  };
+  const render = ({rows,canAdd}) => {
+    const nodes=[];
+    const labels={draft:'In draft',previous:'Sent earlier',uploading:'Uploading…',
+      unsupported:'Unsupported for search',unavailable:'Unavailable',extraction:'Text extraction problem. Check the upload.'};
+    if (!Array.isArray(rows) || rows.length>100 || typeof canAdd!=='boolean') return unavailable();
+    const list=make('ul','','display:grid;gap:6px;list-style:none;padding:0;margin:0;min-width:0');
+    for (const row of rows) {
+      if (!row || typeof row.name!=='string' || !row.name || row.name.length>255 ||
+          /[/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(row.name) ||
+          typeof row.state!=='string' || !Object.hasOwn(labels,row.state)) return unavailable();
+      const item=make('li','','min-width:0;padding:7px 9px;border-radius:8px;background:var(--chat-paper);border:1px solid var(--chat-line)');
+      item.append(make('bdi',row.name,'display:block;color:var(--chat-ink);font-weight:600;overflow-wrap:anywhere'),
+        make('span',labels[row.state],note));
+      list.append(item);
+    }
+    nodes.push(rows.length ? list : make('p','No documents attached.',note));
+    if (!canAdd) nodes.push(make('p','Uploads are unavailable in this chat.',note));
+    nodes.push(make('p','Search supports TXT, Markdown (.md) and DOCX. Access and the 50,000-character text limit are checked when you send.',note));
+    if (rows.some(r=>r.state==='draft')) nodes.push(make('p','Use Remove File above the message box to detach a draft file. This does not delete the upload.',note));
+    if (rows.some(r=>r.state==='previous')) nodes.push(make('p','Start a new chat to leave earlier files out. Uploaded files may remain after you delete a chat.',note));
+    panel.replaceChildren(...nodes);
+    allow(canAdd);
+    // A PDF or a failed extraction still occupies an attachment slot.
+    // A count of zero must mean there is nothing attached.
+    bar.setSourceCount?.(rows.length);
+    contextReady();
+  };
+  const refresh = () => {
+    if (disposed || signal.aborted) return;
+    status('Checking attachments…');
+    if (!valid() || !frame.contentWindow) return unavailable();
+    const {port1,port2}=new MessageChannel();
+    channel=port1;
+    // A supported route can answer settings requests even if its file list is unavailable.
+    if (!ready) selected({settingsOnly:true}).then(contextReady).catch(()=>{});
+    timer=setTimeout(unavailable,1800);
+    port1.onmessageerror=()=>{if (channel===port1) unavailable();};
+    port1.onmessage=event=>{
+      if (channel!==port1) return;
+      clearTimeout(timer);
+      if (!event.data || !valid()) return unavailable();
+      render(event.data);
+    };
+    try { frame.contentWindow.postMessage('webos:documents',origin,[port2]); }
+    catch { port2.close(); unavailable(); }
+  };
+  const choose = () => {
+    if (!channel || add.disabled || !valid()) return unavailable();
+    channel.postMessage('choose');
+    bar.closeMenu?.();
+  };
+  const destroy = () => {
+    disposed=true;
+    clear();
+    slot.removeEventListener('webos:sources-refresh',refresh);
+    add.removeEventListener('click',choose);
+    slot.replaceChildren();
+    bar.setSourceCount?.(null);
+  };
+  status('Opening chat…');
+  timer=setTimeout(unavailable,10000);
+  add.addEventListener('click',choose);
+  slot.addEventListener('webos:sources-refresh',refresh);
+  signal.addEventListener('abort',destroy,{once:true});
+  return {refresh, reset() { ready=false; refresh(); }, destroy};
+}
+
 // The app origin comes from the trusted launch service, never a URL parameter.
 export function mount(host) {
   const session = host.session();
@@ -219,6 +327,7 @@ export function mount(host) {
   element.className = 'window-content';
   element.style.cssText = 'display:flex;flex-direction:column;overflow:hidden;padding:0';
   element.textContent = 'Opening Open WebUI…';
+  let menu;
   const ready = (async () => {
     const ctx = await host.storage.accountFileContext();
     const valid = () => !host.signal.aborted && session === host.session() &&
@@ -269,6 +378,7 @@ export function mount(host) {
       approvals.abort();
       approvals=new AbortController();
       bar?.clearContext?.();
+      menu?.reset();
     };
     // A reload can keep the same WindowProxy and chat URL. Revoke the old
     // document's authority even if the replacement never boots Svelte.
@@ -283,6 +393,8 @@ export function mount(host) {
         frame.contentWindow.postMessage({ticket}, origin);
       } else if (launched && event.data === 'webos:thread-changed') {
         clearContext();
+      } else if (launched && event.data === 'webos:documents-changed') {
+        menu?.refresh();
       } else if (launched && event.data?.type === 'webos:cancel-review') {
         const entry=reviews.get(event.data.turn);
         if (entry && entry.thread===event.data.thread) entry.stop.abort();
@@ -347,7 +459,7 @@ export function mount(host) {
     element.replaceChildren(frame);
     // Only a reply from the chat can identify a new conversation. A missing
     // reply must not silently select the defaults shared by every conversation.
-    const selected = () => new Promise((resolve,reject) => {
+    const selected = ({settingsOnly=false}={}) => new Promise((resolve,reject) => {
       const version=epoch;
       const unavailable = () => reject(Error('Chat context unavailable. Reopen Assistant.'));
       if (!launched || !valid() || !frame.contentWindow) return unavailable();
@@ -364,13 +476,13 @@ export function mount(host) {
               data.thread==='00000000-0000-0000-0000-000000000000' ||
               !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(data.thread))) ||
             (data.selection !== undefined && typeof data.selection !== 'string')) return unavailable();
-        resolve({thread:data.thread,selection:data.selection});
+        resolve(settingsOnly ? {thread:data.thread} : {thread:data.thread,selection:data.selection});
       }
       signal.addEventListener('abort',cancel,{once:true});
       port1.onmessage = e => finish(e.data);
       port1.onmessageerror = cancel;
       try {
-        frame.contentWindow.postMessage('webos:assistant-selection',origin,[port2]);
+        frame.contentWindow.postMessage(settingsOnly ? 'webos:assistant-thread' : 'webos:assistant-selection',origin,[port2]);
       } catch {
         port2.close();
         cancel();
@@ -379,7 +491,9 @@ export function mount(host) {
     if (host.chatAssistantBar) {
       bar = host.chatAssistantBar(host,ctx,valid,'open-webui',selected);
       element.prepend(bar);
+      bar.attachLayout?.(element,frame);
+      if (bar.sources) menu=documentMenu(bar,frame,origin,valid,host.signal,selected);
     }
   })();
-  return {element, ready, dispose() { element.replaceChildren(); }};
+  return {element, ready, dispose() { menu?.destroy(); element.replaceChildren(); }};
 }

@@ -60,6 +60,7 @@
 
 	export let history;
 	export let chatId = '';
+	export let webosDocumentScope = false;
 	export let onNewFolderChat: () => void = () => {};
 	export let folderTabActions: import('svelte').Snippet | undefined = undefined;
 
@@ -169,6 +170,7 @@
 
 {#snippet composer(defaultPlaceholder = '')}
 	<MessageInput
+		{webosDocumentScope}
 		{selectedMachineId}
 		{autofocus}
 		{machineSelectionEnabled}

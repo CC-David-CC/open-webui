@@ -1,5 +1,9 @@
 # Open WebUI for WebOS
 
+**[Use OpenViking in Open WebUI on ksu.codes](USING-OPENVIKING.md)** has a
+three-question walkthrough, two sample notices, phone instructions and steps
+for checking a source, changing saved information and revoking tool access.
+
 This repository owns the app and its desktop launcher. Keep main aligned with
 open-webui/open-webui main. Merge reviewed updates into webos/ksu, run the tests below,
 and update the WebOS test assembly pin only after qualification. The integration is
@@ -27,15 +31,42 @@ node --test webos/link-desktop.test.mjs
 The launcher exchanges a one-use ticket in the embedded frame. Preserve
 the browser's Sec-Fetch-Dest header through the reverse proxy so the
 frame stays on the app origin. Keep the app database and browser storage
-on a dedicated origin. Only the account, wallet and billing infrastructure
-are shared with other WebOS chat interfaces. Conversation histories remain
-separate.
+on a dedicated origin. The two WebOS chat apps share the account, billing
+and explicitly saved Assistant profile, memories and prompt skills. Each app
+keeps its own chats, attachments, defaults and conversation choices.
+
+## Sources and tools
+
+The WebOS Desktop adds a resizable right sidebar or a compact drawer above
+the conversation. The same iframe stays mounted when the layout changes.
+The parent requests the current thread without reading selected text. The
+signed-in renderer answers a separate message on a dedicated channel for
+the active composer's file names, upload states and picker availability.
+The picker runs in Open WebUI. File bytes and source snippets stay inside
+its own upload and source flows. Closing the host, changing conversations
+or reloading retires the current channel. The count includes unsupported
+attachments so they cannot be mistaken for an empty chat.
+
+OpenViking ranks eligible text, Markdown and DOCX passages from the
+current conversation. The service validates the chat, user and file
+references again before using the answer or reopening an excerpt. Full
+reads, summaries and saved preferences can work without any ranked source.
+The [WebOS parent](https://github.com/CC-David-CC/WebOS/tree/webos/assistant-sidebar/deploy/openviking)
+owns the shared settings and retrieval code. In this repository the launcher
+lives in `webos/app.mjs`, the file bridge in `src/lib/utils/webosDocuments.js`
+and the conversation controls in `src/lib/components/chat`.
+
+Run the offline launcher and renderer checks from this repository.
+
+```sh
+node --test webos/*.test.mjs
+```
 
 ## Metered chat
 
 The WebOS profile omits Open WebUI's automatic built-in tools, including
-previous-chat search, notes, memories, and calendars. Plain text chat uses
-the current conversation. The provider still meters actual input, cache
+previous-chat search, notes, memories and calendars. A signed-in WebOS turn
+can add the explicitly enabled Assistant context to the current conversation. The provider still meters actual input, cache
 loads and output. Changing the tool list can cause a fresh prompt evaluation.
 
 ## Desktop tools
@@ -65,8 +96,8 @@ application rules still apply. Minimized windows still count as open.
   commands or 5,000 serialized characters, `webos_commands` finds matching
   schemas in pages of six and `webos_execute` runs a selected command.
   Both modes include `ask_user` and `write_todos`.
-* An uploaded file adds `view_file` and `display_file`, scoped to the
-  conversation's attachments. Set `BYPASS_EMBEDDING_AND_RETRIEVAL=true`
+* Uploads can enable `view_file` and `display_file` for authorized
+  attachments. Supported WebOS text can use ranked passages or direct reads. Set `BYPASS_EMBEDDING_AND_RETRIEVAL=true`
   in the offline WebOS profile to extract text without a vector service.
 * Each model request, including a follow-up with a tool result, gets its
   own idempotency key and contributes to the same assistant turn receipt.
