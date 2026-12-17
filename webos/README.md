@@ -4,6 +4,8 @@
 three-question walkthrough, two sample notices, phone instructions and steps
 for checking a source, changing saved information and revoking tool access.
 
+Try [writing beside chat](USING-OPENVIKING.md#write-a-document-with-chat-beside-you). Type `/open wo` and choose **WordCraft**. In a saved chat, choose a document under **Tools** for up to six editor steps per request. Each model call can cost CC. See the [protocol, limits and browser tests](https://github.com/CC-David-CC/WebOS/blob/webos/craft-agent/docs/craft-editor-control.md).
+
 This repository owns the app and its desktop launcher. Keep main aligned with
 open-webui/open-webui main. Merge reviewed updates into webos/ksu, run the tests below,
 and update the WebOS test assembly pin only after qualification. The integration is
@@ -51,7 +53,7 @@ OpenViking ranks eligible text, Markdown and DOCX passages from the
 current conversation. The service validates the chat, user and file
 references again before using the answer or reopening an excerpt. Full
 reads, summaries and saved preferences can work without any ranked source.
-The [WebOS parent](https://github.com/CC-David-CC/WebOS/tree/webos/source-citations/deploy/openviking)
+The [WebOS parent](https://github.com/CC-David-CC/WebOS/tree/webos/craft-agent/deploy/openviking)
 owns the shared settings and retrieval code. In this repository the launcher
 lives in `webos/app.mjs`, the file bridge in `src/lib/utils/webosDocuments.js`
 and the conversation controls in `src/lib/components/chat`.

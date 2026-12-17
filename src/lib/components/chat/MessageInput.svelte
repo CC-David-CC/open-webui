@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { webosLauncher, launcherHost, launcherQuery } from '$lib/utils/webosLauncher.js';
 	import { webosDocuments } from '$lib/utils/webosDocuments.js';
 	import { resolveMachineTarget } from '$lib/apis/machines';
 	import type { MachineContext } from '$lib/types';
@@ -1708,6 +1709,12 @@
 			},
 			{
 				char: '/',
+				allow: ({ state, range }) => {
+					// Suppress the ordinary prompt picker only for the local single-line command.
+					if (inputId === 'chat-input' && !embedded && launcherHost() &&
+						state.doc.childCount === 1 && launcherQuery(state.doc.textContent) !== null) return false;
+					return !!state.doc.resolve(range.from).parent.type.contentMatch.matchType(state.schema.nodes.mention);
+				},
 				command: ({ editor, range, props }) => {
 					if (props?.type === 'prompt') {
 						void replaceSlashRangeWithPrompt(editor, range, props.content ?? '');
@@ -2407,6 +2414,11 @@
 											: 'pt-2'
 										: ''}"
 									id={`${inputId}-container`}
+									use:webosLauncher={{
+										enabled: webosDocumentScope && inputId === 'chat-input' && !disabled && !showInputModal,
+										chatId, prompt, nearComposition: inOrNearComposition,
+										clear: () => { setText(''); prompt = ''; }
+									}}
 									on:input={handleTypingInput}
 								>
 									{#if suggestions}
@@ -2445,6 +2457,7 @@
 													autocomplete={$config?.features?.enable_autocomplete_generation &&
 														($settings?.promptAutocomplete ?? false)}
 													generateAutoCompletion={async (text) => {
+														if (!embedded && launcherHost() && launcherQuery(text) !== null) return null;
 														if (selectedModelIds.length === 0 || !selectedModelIds.at(0)) {
 															return null;
 														}
@@ -3240,6 +3253,44 @@
 {/if}
 
 <style>
+	:global(.webos-launcher) {
+		position: fixed;
+		z-index: 10000;
+		width: min(22rem, calc(100vw - 8px));
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 4px;
+		border: 1px solid #8886;
+		border-radius: 12px;
+		color: CanvasText;
+		background: Canvas;
+		box-shadow: 0 4px 18px #0002;
+	}
+
+	:global(.webos-launcher [role='option']) {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 2px 10px;
+		min-height: 44px;
+		padding: 6px 12px;
+		border-radius: 8px;
+		cursor: pointer;
+		overflow-wrap: anywhere;
+	}
+
+	:global(.webos-launcher small) {
+		font-size: 0.8125rem;
+		opacity: 0.85;
+	}
+
+	:global(.webos-launcher [aria-selected='true']) {
+		color: HighlightText;
+		background: Highlight;
+	}
+
+
 	.call-active {
 		box-shadow:
 			0 0 8px 2px rgb(0 0 0 / 0.25),

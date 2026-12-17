@@ -1,15 +1,18 @@
 """One socket-bound, short-lived Desktop review. No asset names or document tokens."""
 
 import asyncio
+import hashlib
 import json
 import math
 import re
 import time
 
+from open_webui.utils import webos_craft as craft
+
 IMAGE = 'inspect-size-v1'
 READ = 'inspect-model-v2'
 CHANGE = 'set-parameters-v2'
-APPS = ('image-editor', 'replicad')
+APPS = ('image-editor', 'replicad') + craft.APPS
 ERROR = 'Desktop review was not confirmed. Do not retry this action.'
 MAX = 2**53 - 1
 FIELDS = {
@@ -58,6 +61,8 @@ def valid_model(value):
 
 
 def valid_result(command, result, args):
+    if command in craft.SCHEMAS:
+        return craft.valid_result(command, result, args)
     if not isinstance(result, dict) or type(result.get('dirty')) is not bool:
         return False
     if command == IMAGE:
@@ -76,7 +81,7 @@ def descriptors(snapshot, turn):
         return {}
     items, seen = {}, set()
     for i, c in enumerate(snapshot['commands']):
-        if not isinstance(c, dict) or c.get('appId') not in APPS:
+        if not isinstance(c, dict) or c.get('appId') not in ('image-editor', 'replicad'):
             continue
         cmd, window = c.get('id'), c.get('windowId')
         if cmd not in ((IMAGE,) if c['appId'] == 'image-editor' else (READ, CHANGE)):
@@ -89,7 +94,9 @@ def descriptors(snapshot, turn):
             return {}
         seen.add((cmd, window))
         items[i] = dict(c, description=DESCRIPTIONS[cmd])
-    return {i: c for i, c in items.items() if c['id'] != CHANGE or (READ, c['windowId']) in seen}
+    checked = {i: c for i, c in items.items() if c['id'] != CHANGE or (READ, c['windowId']) in seen}
+    checked.update(craft.descriptors(snapshot, turn, renderer=True))
+    return checked
 
 
 class Review:
@@ -98,6 +105,78 @@ class Review:
         self.expires = time.monotonic() + 60
         self.used, self.inspected = set(), {}
         self.closed = self.busy = False
+        self.live_craft, self.step = set(), 0
+        self.source_ids, self.instruction = frozenset(), ''
+        self.craft_mode = self.expected = None
+        self.confirmed, self.completed, self.checked = [], [], False
+        self.writes = set()
+        self.history_direction = None
+
+    def record(self, command, args, result):
+        """Keep bounded facts for the final reply. Do not replay provider claims."""
+        self.completed.append(command)
+        if command in craft.READ_ACTIONS:
+            if self.expected:
+                kind, value = self.expected
+                if kind == 'text' and command == 'read-document':
+                    self.checked = value in result['text'].replace('\r\n', '\n')
+                elif kind == 'cells' and command == 'grid-read-cells':
+                    self.checked = value == (result['range'], result['values'])
+                elif kind == 'rotation' and command == 'pdf-inspect-pages':
+                    self.checked = value == (result['page'], result['rotation'])
+            return
+        if command in craft.HISTORY:
+            self.confirmed.append('Undid one change.' if args['direction'] == 'undo' else 'Redid one change.')
+        elif command == 'select-text':
+            self.confirmed.append('Selected the requested text.')
+        elif command == 'move-cursor':
+            self.confirmed.append('Moved the cursor to the ' + args['position'] + '.')
+        elif command == 'grid-select-cells':
+            self.confirmed.append('Selected ' + result['range'] + '.')
+        elif command == 'pdf-go-to-page':
+            self.confirmed.append('Opened page ' + str(result['page']) + '.')
+        else:
+            self.expected, self.checked = None, False
+            if command == 'insert-text':
+                self.confirmed.append('Replaced the selected text.' if result['status']=='replaced' else 'Inserted text.')
+                self.expected = ('text', args['text'].replace('\r\n', '\n'))
+            elif command in ('grid-set-cells', 'grid-set-cell'):
+                self.confirmed.append('Updated ' + result['range'] + '.')
+                self.expected = ('cells', (result['range'], args['values'] if 'values' in args else [[args['input']]]))
+            elif command == 'pdf-rotate-page':
+                self.confirmed.append(f"Rotated page {result['page']} {args['direction']}.")
+                self.expected = ('rotation', (result['page'], result['rotation']))
+            elif command in ('format-selection', 'grid-format-cells'):
+                where = ' in ' + args['range'] if 'range' in args else ''
+                self.confirmed.append(('Applied ' if args['enabled'] else 'Removed ') + args['style'] + where + '.')
+
+    def receipt(self):
+        # Saved state and checks come from exact editor results. Text and
+        # filenames are not echoed into Markdown or presented as instructions.
+        if self.step > len(self.completed):
+            return 'I lost confirmation. Check the editor before asking again. Undo is available there.'
+        changed = any(c in craft.MUTATIONS or c in craft.HISTORY for c in self.completed)
+        facts = self.confirmed.copy()
+        if self.craft_mode == 'edit' and not changed:
+            facts.append('No edit was confirmed. Try asking for one specific change.')
+        elif not facts:
+            facts.append('I could not confirm that action. Check the open editor and ask again.')
+        if changed:
+            if self.expected:
+                if self.checked:
+                    facts.append('I read it back and found the expected ' +
+                                 {'text':'text.', 'cells':'values.', 'rotation':'rotation.'}[self.expected[0]])
+                else:
+                    facts.append('Check the result in the editor. I could not verify it by reading it back.')
+            app = craft.application(self.completed[-1])
+            facts.append({'wordcraft':'Use Save in WordCraft to keep the document.',
+                          'gridcraft':'Check AutoSave in GridCraft, or use Save.',
+                          'pdfcraft':'Use Save in PdfCraft to keep the PDF.'}[app])
+        return ' '.join(facts)
+
+    @staticmethod
+    def write_key(index, args):
+        return index, hashlib.sha256(json.dumps(args, sort_keys=True).encode()).digest()
 
     async def live(self):
         try:
@@ -119,6 +198,14 @@ class Review:
         item = self.items[index]
         if index in self.used or self.closed or not isinstance(args, dict):
             return False
+        if item['appId'] in craft.APPS:
+            return (craft.valid_args(item['id'], args)
+                    and (item['id'] not in craft.HISTORY or (self.history_direction == args.get('direction')
+                         and not self.step and craft.history_request(self.instruction, item['appId']) == self.history_direction))
+                    and (not self.live_craft
+                         or craft.allowed_live_args(item['id'], args, self.instruction))
+                    and self.write_key(index, args) not in self.writes
+                    and (not self.live_craft or (index in self.live_craft and self.step < 6)))
         if item['id'] != CHANGE:
             return not args
         revision, expiry = self.inspected.get(item['windowId'], (None, 0))
@@ -131,6 +218,11 @@ class Review:
         try:
             if not self.valid(index, args) or self.busy or not await self.live():
                 return False
+            # Explicit live editing in Desktop already names the single
+            # current editor. The renderer and wrapper check every ordinal.
+            if index in self.live_craft:
+                approved = self.valid(index, args) and not self.busy
+                return approved
             item = self.items[index]
             expires = self.expires
             if item['id'] == CHANGE:
@@ -156,7 +248,14 @@ class Review:
         try:
             if not await self.live() or not self.valid(index, args):
                 return error
-            self.used.add(index)
+            request = dict(id=self.snapshot, index=index, args=args)
+            if index in self.live_craft:
+                self.step += 1
+                request['craftStep'] = self.step
+                if self.items[index]['id'] in ('insert-text', 'grid-set-cell', 'grid-set-cells', 'pdf-rotate-page'):
+                    self.writes.add(self.write_key(index, args))
+            else:
+                self.used.add(index)
             item = self.items[index]
             expires = self.expires
             if item['id'] == CHANGE:
@@ -164,12 +263,14 @@ class Review:
                 expires = min(expires, expiry)
             started = time.monotonic()
             async with asyncio.timeout(expires - started):
-                result = await self.rpc('execute', dict(id=self.snapshot, index=index, args=args))
+                result = await self.rpc('execute', request)
             if (not valid_result(item['id'], result, args) or not await self.live()
                     or time.monotonic() >= expires):
                 return error
             if item['id'] == READ:
                 self.inspected[item['windowId']] = (result['revision'], started + 28)
+            if index in self.live_craft:
+                self.record(item['id'], args, result)
             success = True
             return json.dumps(result)
         except Exception:

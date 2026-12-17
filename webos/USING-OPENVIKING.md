@@ -13,6 +13,55 @@ On a wide window, look for **Sources and tools** on the right. Choose **Hide** f
 | Allow Calculator, ask about Weather or open an app | **Tools** |
 | Change a memory, your instructions or a saved prompt | **Settings**, then **Assistant** |
 
+## Open an app from your message box
+
+Type `/open wo` on a line by itself. Pick **WordCraft** with a tap or the arrow keys and Enter, then choose **Open**. Escape closes the list and keeps what you typed. Try `/open grid`, `/open pdf` or `/open weather`. If the list is unavailable, type the full name, such as `/open WordCraft`, and press Enter.
+
+The list comes from your desktop. It skips the chat you are using, background services and unavailable apps. **Live text editing**, **Live cell editing** and **Live page rotation** tell you which editors offer the live controls below. An app can have other tools too. For example, you can ask for a forecast in Weather. Opening an app and looking through the list use no paid model calls. Chat still needs your permission to use your work.
+
+## Write a document with chat beside you
+
+**If you want to type it yourself**, open WordCraft and start writing. Choose **Save As**, give the file a name ending in `.docx` and check that it saved to your account. To work on a document you already have, open **Files**, find the document and open it in WordCraft. You can leave chat closed the whole time.
+
+**If you want chat to write**, try this with a practice document.
+
+1. Open a private conversation in Open WebUI. Send a first message and wait for its reply, or open a saved chat. For a test without sources, start fresh, leave **Files** empty and turn **Saved information** off in **Settings**.
+2. Type `/open WordCraft` and confirm **Open**. Wait for a new document. For a first run, save it as `Picnic Letter.docx` so you can recognize it. Keep the document open.
+3. Go back to chat. In **Sources and tools**, choose **Tools** and turn on **Ask to use apps** for this chat. Under **Live editing**, check the file name and window number. Choose **Edit live side by side** or **Start live editing**. This gives that chat permission to read and change that document without asking before every step. WordCraft can send text that includes hidden or tracked changes. Only share a document you are comfortable sending to the model.
+4. With the chat active, send this request.
+
+   > Insert “You're invited to the Juniper Picnic.” at the cursor in WordCraft. Read it back and check it.
+
+5. Watch the words appear in WordCraft. The live bar names the target and shows steps as they happen. Look for the message confirming that chat found the text when it read back the change. If a check did not finish, look at the document before repeating your request.
+6. To try a source, add [Picnic A](examples/picnic-a.txt) under **Files**. Turn on **OpenViking search** in **Settings**. Wait until the note is available and send this request.
+
+   > Using the attached notice, insert the Juniper Picnic blue ticket code at the cursor in WordCraft. Read it back and verify it.
+
+   Look for **LILAC-482** in the document. Open the source under the reply and compare it with the notice. For a clean comparison, use a new chat and a new blank document for each notice. Turning search off still lets the model read an attached file directly.
+7. Choose **Stop** on the live bar when you are done. Use **Save** in WordCraft. Wait for the saved message, close the document and reopen it from **Files**. Make sure the words you wanted are there.
+
+**If you take turns**, click **View** or type in the document to take over. Let the current change settle, then ask again when ready. **Undo** steps back through the editor’s changes in order, including yours and chat’s. **Redo** puts the last undone change back if it is still available. Try adding an exclamation point, undoing it, then undoing chat’s previous edit. Check each step in the document. Save the version you want to keep. Reopening a file does not guarantee its old Undo history will be available.
+
+**On a phone**, open **Sources and tools** above the chat. Tap **View** to take over in the editor and **Back to chat** to return. The live bar stays in chat even when the document is on a separate screen.
+
+### Two documents open at once
+
+One chat can work on one selected window at a time. If two WordCraft windows say **Untitled**, save each under a different name first. Check the file and window in **Tools**. Choose **Stop** before selecting a different document. A late reply cannot move an old edit to the new selection. Switching documents does not erase the first document’s chat history. Start a new chat to keep the contents separate.
+
+For separate projects you can pair Open WebUI with one file and AI Chat with the other. Bring the matching chat to the front before giving an instruction. A window already linked to one chat is unavailable to the other until you stop live editing there.
+
+### What live editing covers
+
+| App | Try saying | What to expect |
+| --- | --- | --- |
+| WordCraft | “Select the words Juniper Picnic.” Then “Make the selection bold.” | Chat can read a limited excerpt, select a unique phrase, move the cursor, insert or replace selected text, and apply bold, italic or underline. Use the editor for full page layout. |
+| GridCraft | “Set A1 to 12 and read it back.” | Work on a small group of cells on the active sheet. Save a new workbook first. With AutoSave on, changes including Undo and Redo can be saved automatically. Wait for the account save status. |
+| PdfCraft | “Rotate the current page clockwise and check the rotation.” | Open a sample PDF first. Chat can inspect page details, go to a page and rotate it. It cannot read the page text or pictures through these controls. Save a copy in PdfCraft. |
+
+**Check the cost.** One request can take more than one paid model call. Open WebUI can take up to six editor steps in one reply, including checks. Expand the model and **CC** amount below that reply to see the calls, token counts and charges. Wait for **Pending** to clear. AI Chat takes one editor action per request. Ask it to read back the result in a second message. Use **Receipts and rates** above AI Chat to see charges. Neither Stop nor Undo reverses model work already performed.
+
+**If something changes mid-request**, check the live bar, the selected document and its contents. Stop prevents later steps and leaves completed changes in place. If necessary, choose Undo. Return to the intended chat, check access and send a fresh request. If chat says it could not confirm the edit, check first so you do not insert the same words twice.
+
 ## A three-question demo
 
 Use these two made-up picnic notices. Save [Picnic A](examples/picnic-a.txt) and [Picnic B](examples/picnic-b.txt) to your device. On GitHub, open each file and choose **Download raw file**. You can also copy the text into separate plain text files.

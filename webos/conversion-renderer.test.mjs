@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mount} from './app.mjs';
+import {mount,desktopCommands} from './app.mjs';
 import {
   bindConversionConfirmation, cancelConversionRun, clearConversions,
   endConversionConfirmation, receiveConversion, stopConversion, editorReview, bindReviewConfirmation, filterReviewList
@@ -259,4 +259,196 @@ test('withdrawal clears the inspected model and an old generation cannot re-offe
   assert.equal(cleared,1);
   assert.equal(editorReview(packet('execute',{turn,id:list.id,index:1,args:{}}),()=>state),undefined);
   assert.equal(editorReview(packet('list',{turn:token()}),()=>state),undefined);
+});
+
+// Exercise the renderer's socket checks and the mounted wrapper together. Only
+// the Desktop command registry is synthetic. It never opens a real document.
+async function craftFixture(t) {
+  t.after(()=>clearConversions());
+  const editor={windowId:'42',available:true,executions:[],live:true};
+  const mounted=await setup(t,async(action,request,ctx)=>{
+    const windowId=editor.windowId;
+    if(ctx.guardSignal && !editor.legacy)
+      ctx.guardReady=()=>editor.available && editor.windowId===windowId && !ctx.guardSignal.aborted;
+    if(action==='list'){
+      editor.signal=ctx.guardSignal;
+      return {id:token(),documentConsent:1,craftConsent:editor.consent??1,
+        ...(editor.live && {craftLive:editor.indices??[1,3]}),commands:[
+          {appId:'calculator',windowId:'5',id:'calculate'},
+          {appId:'pdfcraft',windowId,id:'pdf-go-to-page'},
+          {appId:'pdfcraft',windowId,id:'grid-set-cell',description:'hidden legacy command'},
+          {appId:'pdfcraft',windowId:editor.secondWindow??windowId,id:'pdf-rotate-page'}
+        ]};
+    }
+    if(!ctx.guardSignal || ctx.guardSignal!==editor.signal || ctx.guardSignal.aborted)return null;
+    editor.executions.push(request);
+    if(editor.wait)await editor.wait;
+    return {page:2,pages:3,rotation:request.index===3?90:0,dirty:request.index===3};
+  });
+  const {chat,socket,state,owner}=mounted;
+  t.after(()=>owner.abort());
+  function turnFixture(){
+    const turn=token(),message_id=crypto.randomUUID();
+    const event=(action,fields={},extra={})=>({chat_id:chat,message_id,user_id:state.user,
+      data:{type:'webos:commands',data:{action,session_id:socket.id,origin:parentOrigin,review:turn,request:{turn,...fields},...extra}}});
+    // Same one-use MessagePort handshake as +layout.svelte. A rejected list
+    // may still discover ordinary tools, but never an unreviewed Craft command.
+    const rpc=async(action,fields={},extra={})=>{
+      const packet=event(action,fields,extra), data=packet.data.data;
+      const handle=editorReview(packet,()=>state);
+      if(action==='cancel-review'||(data.review&&!handle&&action!=='list'))return null;
+      return new Promise(resolve=>{
+        const {port1,port2}=new MessageChannel();
+        const finish=result=>{
+          port1.close();
+          resolve(handle?handle.finish(result):action==='list'?filterReviewList(result):result);
+        };
+        handle?.pending(()=>finish(null));
+        port1.onmessage=e=>finish(e.data);
+        window.parent.postMessage({type:'webos:commands',thread:chat,action,request:data.request,
+          reviewTurn:handle?.turn},parentOrigin,[port2]);
+      });
+    };
+    const ask=(index,name,reply)=>bindReviewConfirmation({chat_id:chat,message_id,data:{type:'confirmation',
+      data:{review:turn,session_id:socket.id,interaction_id:token(),index,tool_call:{name,arguments:{}}}}},reply,()=>{});
+    return {turn,message_id,rpc,ask,event};
+  }
+  return {...mounted,editor,turnFixture};
+}
+
+test('live Craft shares a six-step sequence across commands on the selected window and rejects skipped or repeated steps',async t=>{
+  const {editor,turnFixture,state}=await craftFixture(t);
+  const {rpc,turn,event}=turnFixture();
+  const list=await rpc('list');
+  for(const tag of ['reviewWrapper','reviewRenderer','craftWrapper','craftRenderer'])assert.equal(list[tag],turn);
+  assert.deepEqual(list.craftLive,[1,3]);
+  assert.deepEqual(list.commands.map(c=>[c.id,c.windowId]),[
+    ['calculate','5'],['pdf-go-to-page','42'],['',''],['pdf-rotate-page','42']]);
+  assert.ok(!JSON.stringify(list).includes('hidden legacy'));
+  const request={id:list.id,index:1,args:{page:2},craftStep:1};
+  for(const invalid of [{craftStep:undefined},{craftStep:'1'},{craftStep:2},{id:'other'},{index:2},{index:0}])
+    assert.equal(await rpc('execute',{...request,...invalid}),null);
+  assert.equal(await rpc('execute',request,{session_id:token()}),null);
+  assert.equal(editorReview({...event('execute',request),message_id:token()},()=>state),undefined);
+  for(let craftStep=1;craftStep<=6;craftStep++){
+    const rotate=craftStep%2===0;
+    const step={...request,craftStep,index:rotate?3:1,args:rotate?{page:2,direction:'right'}:request.args};
+    assert.equal((await rpc('execute',step)).dirty,rotate);
+    assert.equal(await rpc('execute',step),null);
+  }
+  assert.equal(await rpc('execute',{...request,craftStep:7}),null);
+  assert.deepEqual(editor.executions.map(c=>[c.index,c.craftStep]),[[1,1],[3,2],[1,3],[3,4],[1,5],[3,6]]);
+});
+
+test('ordinary Craft review matches the exact native question and permits no live steps or repeated execution',async t=>{
+  const {editor,turnFixture}=await craftFixture(t);
+  editor.live=false;
+  const {rpc,ask}=turnFixture();
+  const list=await rpc('list'), replies=[];
+  assert.equal(list.craftLive,undefined);
+  assert.equal(ask(3,'pdf-go-to-page',answer=>replies.push(answer)),null);
+  const review=ask(3,'pdf-rotate-page',answer=>replies.push(answer));
+  assert.match(review.question,/rotation.*PdfCraft/);
+  review.answer(true);
+  assert.deepEqual(replies,[false,true]);
+  const request={id:list.id,index:3,args:{page:2,direction:'left'}};
+  assert.equal(await rpc('execute',{...request,craftStep:1}),null);
+  assert.equal((await rpc('execute',request)).rotation,90);
+  assert.equal(await rpc('execute',request),null);
+  assert.equal(editor.executions.length,1);
+});
+
+test('Craft commands are redacted on old clients, missing tags and withdrawal before discovery',async t=>{
+  const {editor,turnFixture,chat,state}=await craftFixture(t);
+  editor.live=false;
+  for(const mode of ['old','consent','tag','stop','withdraw','wrapper']){
+    const {rpc,message_id,event,turn}=turnFixture();
+    editor.legacy=mode==='old';
+    editor.consent=mode==='consent'?0:1;
+    if(mode==='stop')stopConversion(chat,message_id);
+    if(mode==='withdraw')await rpc('cancel-review');
+    const list=mode==='wrapper'?editorReview(event('list'),()=>state).finish({
+      id:token(),reviewWrapper:turn,documentConsent:1,craftConsent:1,
+      commands:[{appId:'calculator',id:'calculate'},{appId:'pdfcraft',id:'pdf-go-to-page',windowId:'42'}]
+    }):await rpc('list',{},mode==='tag'?{review:undefined}:{});
+    assert.equal(list?.commands[0].id,'calculate',mode);
+    assert.equal(list.commands[1].id,'',mode);
+    assert.equal(list.craftRenderer,undefined,mode);
+    assert.equal(await rpc('execute',{id:list.id,index:1,args:{page:2},craftStep:1}),null);
+  }
+  assert.deepEqual(editor.executions,[]);
+});
+
+test('malformed live selections cannot fall back to an unrelated app',async t=>{
+  const {editor,turnFixture}=await craftFixture(t);
+  for(const indices of [[],[1,1],[1,0],[2],[3,55],['3'],true]){
+    editor.indices=indices;
+    assert.equal(await turnFixture().rpc('list'),null);
+  }
+  editor.indices=[1,3];
+  editor.secondWindow='99';
+  assert.equal(await turnFixture().rpc('list'),null);
+  editor.secondWindow='42';
+  editor.consent=0;
+  assert.equal(await turnFixture().rpc('list'),null);
+  assert.deepEqual(editor.executions,[]);
+});
+
+test('Stop, navigation, withdrawal, revocation and replacement suppress an outstanding live Craft response',async t=>{
+  const {editor,turnFixture,chat,socket}=await craftFixture(t);
+  for(const mode of ['stop','navigate','withdraw','revoke','replace','socket']){
+    editor.available=true;
+    const {rpc,message_id}=turnFixture();
+    const list=await rpc('list');
+    const request={id:list.id,index:1,args:{page:2},craftStep:1};
+    const pending=Promise.withResolvers();
+    editor.wait=pending.promise;
+    const reply=rpc('execute',request);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(editor.executions.at(-1).id,list.id);
+    assert.equal(await rpc('execute',{...request,craftStep:2}),null);
+    if(mode==='stop')stopConversion(chat,message_id);
+    if(mode==='navigate')window.parent.postMessage('webos:thread-changed',parentOrigin);
+    if(mode==='withdraw')await rpc('cancel-review');
+    if(mode==='revoke')editor.available=false;
+    if(mode==='replace')editor.windowId='43';
+    if(mode==='socket')clearConversions(socket);
+    pending.resolve();
+    assert.equal(await reply,null,mode);
+    assert.equal(await rpc('execute',{...request,craftStep:2}),null,mode);
+  }
+  assert.equal(editor.executions.length,6);
+});
+
+test('the wrapper itself checks live sequence and thread independently of the renderer helper',async t=>{
+  const {chat,editor,turnFixture}=await craftFixture(t);
+  const {rpc,turn}=turnFixture();
+  const list=await rpc('list');
+  const send=(changes={},thread=chat)=>new Promise(resolve=>{
+    const {port1,port2}=new MessageChannel();
+    port1.onmessage=e=>{port1.close();resolve(e.data);};
+    window.parent.postMessage({type:'webos:commands',thread,action:'execute',reviewTurn:turn,
+      request:{turn,id:list.id,index:1,craftStep:1,args:{page:2},...changes}},parentOrigin,[port2]);
+  });
+  assert.equal(await send({},crypto.randomUUID()),null);
+  for(const invalid of [{index:2},{id:token()},{turn:token()},{craftStep:2}])
+    assert.equal(await send(invalid),null);
+  assert.equal((await send()).page,2);
+  assert.equal(await send(),null);
+  assert.equal((await send({craftStep:2})).page,2);
+  await rpc('cancel-review');
+  assert.equal(await send({craftStep:3}),null);
+  assert.equal(editor.executions.length,2);
+});
+
+test('legacy Open WebUI dispatcher cannot present Craft commands as generic app tools',async()=>{
+  const registry={list:()=>[
+    {appId:'wordcraft',windowId:'1',id:'insert-text'},
+    {appId:'gridcraft',windowId:'2',id:'grid-set-cell'},
+    {appId:'pdfcraft',windowId:'3',id:'pdf-go-to-page'},
+    {appId:'calculator',windowId:'4',id:'calculate'}
+  ]};
+  const dispatch=desktopCommands(registry,()=>true,()=>assert.fail('No confirmation expected'));
+  const list=await dispatch('list',{},{});
+  assert.deepEqual(list.commands.map(c=>c.appId),['calculator']);
 });

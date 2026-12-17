@@ -583,7 +583,8 @@
 				review?.pending(() => finish(null));
 				port1.onmessage = (event) => finish(event.data);
 				window.parent.postMessage({
-					type, request: data.request, action: data.action, thread: event.chat_id, reviewTurn: review?.turn
+					type, request: data.request, action: data.action, thread: event.chat_id, reviewTurn: review?.turn,
+					reviewMessage: review ? event.message_id : undefined
 				}, data.origin, [port2]);
 				return;
 			}

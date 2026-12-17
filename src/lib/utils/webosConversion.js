@@ -41,7 +41,29 @@ function retire(entry, cancel = true) {
 // ordinary tool lists containing a guarded editor. Other commands keep their
 // existing MessagePort and can finish independently.
 const reviews = new Map();
+const craftCommands = Object.freeze({
+	wordcraft: ['read-document', 'insert-text', 'format-selection', 'select-text', 'move-cursor', 'word-history'],
+	gridcraft: ['grid-read-cells', 'grid-set-cell', 'grid-set-cells', 'grid-format-cells', 'grid-select-cells', 'grid-history'],
+	pdfcraft: ['pdf-inspect-pages', 'pdf-go-to-page', 'pdf-rotate-page', 'pdf-history']
+});
+const isCraftCommand = item => Object.hasOwn(craftCommands,item?.appId) && craftCommands[item.appId].includes(item.id);
 const questions = {
+	'read-document': 'Ask Desktop to review sharing an excerpt from WordCraft?',
+	'insert-text': 'Review proposed text in WordCraft?',
+	'format-selection': 'Review formatting for the WordCraft selection?',
+	'select-text': 'Review a text selection in WordCraft?',
+	'move-cursor': 'Review where to move the cursor in WordCraft?',
+	'grid-read-cells': 'Review which GridCraft cells to share?',
+	'grid-set-cell': 'Review a cell change in GridCraft?',
+	'grid-set-cells': 'Review all proposed GridCraft entries?',
+	'grid-format-cells': 'Review cell formatting in GridCraft?',
+	'grid-select-cells': 'Review a selection in GridCraft?',
+	'pdf-inspect-pages': 'Review sharing page details from PdfCraft?',
+	'pdf-go-to-page': 'Review changing the displayed page in PdfCraft?',
+	'pdf-rotate-page': 'Review a page rotation in PdfCraft?',
+	'word-history': 'Review stepping through the shared edit history in WordCraft?',
+	'grid-history': 'Review stepping through the shared edit history in GridCraft?',
+	'pdf-history': 'Review stepping through the shared edit history in PdfCraft?',
 	'inspect-size-v1': 'Ask Desktop to share the visible image dimensions and edit status?',
 	'inspect-model-v2': 'Ask Desktop to share the visible model dimensions and edit status?',
 	'set-parameters-v2': 'Ask Desktop to review changes to this draft?'
@@ -70,9 +92,10 @@ export function hideReviews() {
 export function filterReviewList(result, commands = new Map()) {
 	if (!Array.isArray(result?.commands)) return result;
 	const filtered = { ...result, commands: result.commands.map((c, index) =>
-		!commands.has(index) && ['image-editor', 'replicad'].includes(c?.appId)
+		!commands.has(index) && (Object.hasOwn(craftCommands, c?.appId) || ['image-editor', 'replicad'].includes(c?.appId))
 			? { appId: c.appId, id: '', windowId: '', description: '', parameters: {} } : c) };
 	delete filtered.reviewRenderer;
+	delete filtered.craftRenderer;
 	return filtered;
 }
 
@@ -104,7 +127,15 @@ export function editorReview(event, current) {
 		withdrawReview(entry);
 		return;
 	}
-	if (action === 'execute') entry.used.add(request.index);
+	if (action === 'execute') {
+		if (entry.live?.has(request.index)) {
+			if (request.craftStep !== entry.next || entry.next > 6) return;
+			entry.next++;
+		} else {
+			if (Object.hasOwn(request, 'craftStep')) return;
+			entry.used.add(request.index);
+		}
+	}
 	return {
 		turn,
 		pending(close) { entry.close = close; },
@@ -118,11 +149,22 @@ export function editorReview(event, current) {
 				const commands = new Map();
 				if (result.reviewWrapper === turn && result.documentConsent === 1 && Array.isArray(result.commands)) {
 					result.commands.forEach((c, index) => {
-						if ((c?.appId === 'image-editor' && c.id === 'inspect-size-v1') ||
+						if ((result.craftWrapper === turn && result.craftConsent === 1 && isCraftCommand(c)) ||
+							(c?.appId === 'image-editor' && c.id === 'inspect-size-v1') ||
 							(c?.appId === 'replicad' && ['inspect-model-v2', 'set-parameters-v2'].includes(c.id))) {
 							commands.set(index, c.id);
 						}
 					});
+				}
+				if (Object.hasOwn(result, 'craftLive')) {
+					const live = result.craftLive;
+					if (!Array.isArray(live) || !live.length || live.length > 6 || new Set(live).size !== live.length ||
+						!live.every(i => commands.has(i) && isCraftCommand(result.commands[i]) &&
+							result.commands[i].appId === result.commands[live[0]].appId &&
+							result.commands[i].windowId === result.commands[live[0]].windowId)) {
+						withdrawReview(entry);
+						return null;
+					}
 				}
 				if (!commands.size || !result.id) {
 					withdrawReview(entry);
@@ -130,7 +172,13 @@ export function editorReview(event, current) {
 				}
 				entry.snapshot = result.id;
 				entry.commands = commands;
-				return { ...filterReviewList(result, commands), reviewRenderer: turn };
+				const craft = [...commands.keys()].some(index => isCraftCommand(result.commands[index]));
+				if (craft && Array.isArray(result.craftLive) && result.craftLive.length &&
+					result.craftLive.every(index => commands.has(index) && isCraftCommand(result.commands[index]))) {
+					entry.live = new Set(result.craftLive);
+					entry.next = 1;
+				}
+				return { ...filterReviewList(result, commands), reviewRenderer: turn, ...(craft && { craftRenderer: turn }) };
 			}
 			return result;
 		}

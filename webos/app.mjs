@@ -1,3 +1,11 @@
+const craftCommands = Object.freeze({
+  wordcraft: ['read-document', 'insert-text', 'format-selection', 'select-text', 'move-cursor', 'word-history'],
+  gridcraft: ['grid-read-cells', 'grid-set-cell', 'grid-set-cells', 'grid-format-cells', 'grid-select-cells', 'grid-history'],
+  pdfcraft: ['pdf-inspect-pages', 'pdf-go-to-page', 'pdf-rotate-page', 'pdf-history']
+});
+const isCraftCommand = item => Object.hasOwn(craftCommands,item?.appId) && craftCommands[item.appId].includes(item.id);
+const isReviewedApp = id => Object.hasOwn(craftCommands,id) || ['image-editor','replicad'].includes(id);
+
 // Each turn sees only commands registered by windows on this desktop.
 // Keep the registry and document bindings in the parent frame.
 export function desktopCommands(registry, valid, confirm, scope) {
@@ -13,7 +21,7 @@ export function desktopCommands(registry, valid, confirm, scope) {
     if (action === 'list') {
       const policy = scope ? await scope(context) : null;
       if (!valid() || (scope && !policy?.key)) return null;
-      const commands = registry.list().filter(c=>c.id!=='review-convert' && !['image-editor','replicad'].includes(c.appId) && permitted(c,policy));
+      const commands = registry.list().filter(c=>c.id!=='review-convert' && !isReviewedApp(c.appId) && permitted(c,policy));
       if (!commands.length) return null;
       const id = crypto.randomUUID();
       if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value);
@@ -359,6 +367,7 @@ export function mount(host) {
         (message,options)=>host.ui?.confirm?.(message,{...options,signal:AbortSignal.any([host.signal,approvals.signal])}), scope);
     const blank = blankOffers(host, scope);
     const reviews = new Map();
+    const editorStarts = new Map();
     function reviewSignal({action,reviewTurn,thread,request},signal) {
       if (!AbortSignal.timeout || !reviewTurn || reviewTurn!==request?.turn || !/^[a-f0-9]{32}$/.test(reviewTurn)) return;
       if (action==='list' && !reviews.has(reviewTurn) && reviews.size<32) {
@@ -369,12 +378,18 @@ export function mount(host) {
         return lifetime;
       }
       const entry=reviews.get(reviewTurn);
-      if (action==='execute' && entry?.thread===thread && entry.snapshot===request.id &&
-          entry.indexes?.delete(request.index)) return entry.lifetime;
+      if (action!=='execute'||entry?.thread!==thread||entry.snapshot!==request.id)return;
+      if (entry.live?.has(request.index)) {
+        if (request.craftStep!==entry.next||entry.next>6)return;
+        entry.next++;
+        return entry.lifetime;
+      }
+      if (!Object.hasOwn(request,'craftStep')&&entry.indexes?.delete(request.index))return entry.lifetime;
     }
     let launched = false, loaded = false, bar;
     const clearContext = () => {
       epoch++;
+      editorStarts.clear();
       approvals.abort();
       approvals=new AbortController();
       bar?.clearContext?.();
@@ -395,9 +410,19 @@ export function mount(host) {
         clearContext();
       } else if (launched && event.data === 'webos:documents-changed') {
         menu?.refresh();
+      } else if (launched && event.data?.type === 'webos:editor-start') {
+        const {message,thread} = event.data;
+        if (!/^[a-f0-9-]{36}$/i.test(message) || !/^[a-f0-9-]{36}$/i.test(thread) ||
+            editorStarts.has(message)) return;
+        if (editorStarts.size >= 32) editorStarts.delete(editorStarts.keys().next().value);
+        editorStarts.set(message,{thread,request:bar?.captureEditor?.(),until:performance.now()+90000});
       } else if (launched && event.data?.type === 'webos:cancel-review') {
         const entry=reviews.get(event.data.turn);
         if (entry && entry.thread===event.data.thread) entry.stop.abort();
+      } else if (launched && event.data?.type === 'webos:launcher-apps' &&
+          Object.keys(event.data).length === 1 && event.ports.length === 1) {
+        const [port] = event.ports;
+        try { port.postMessage(bar?.launchApps?.() ?? []); } finally { port.close(); }
       } else if (launched && event.data?.type === 'webos:direct-command') {
         void bar?.runCommand(event.data.text);
       } else if (launched && event.data?.type === 'webos:commands' &&
@@ -407,6 +432,13 @@ export function mount(host) {
         const context={thread:event.data.thread,version:epoch,signal,turn:event.data.request?.turn,
           conversionRenderer:event.data.conversionRenderer,guardSignal:reviewSignal(event.data,signal)};
         const {action,request} = event.data;
+        if (action==='list' && context.guardSignal) {
+          const key=event.data.reviewMessage;
+          const initial=editorStarts.get(key);
+          editorStarts.delete(key);
+          if (initial && initial.thread===context.thread && performance.now()<initial.until)
+            context.editorRequest=initial.request;
+        }
         if (event.data.reviewTurn && !context.guardSignal) {
           port?.postMessage(null);
           port?.close();
@@ -431,9 +463,10 @@ export function mount(host) {
                 context.guardReady && result.documentConsent===1;
               const indexes=new Set();
               const commands=result.commands.map((item,index)=>{
-                if (!['image-editor','replicad'].includes(item?.appId)) return item;
+                if (!isReviewedApp(item?.appId)) return item;
                 if (!guarded || !(item.appId==='image-editor' ? item.id==='inspect-size-v1' :
-                    ['inspect-model-v2','set-parameters-v2'].includes(item.id))) {
+                    item.appId==='replicad' ? ['inspect-model-v2','set-parameters-v2'].includes(item.id) :
+                    result.craftConsent===1 && isCraftCommand(item))) {
                   // Preserve unrelated command indices without sharing legacy descriptors.
                   return {appId:item.appId,id:''};
                 }
@@ -443,10 +476,25 @@ export function mount(host) {
               result={...result,commands};
               delete result.reviewRenderer;
               delete result.reviewWrapper;
+              delete result.craftWrapper;
+              delete result.craftRenderer;
+              if(Object.hasOwn(result,'craftLive')){
+                const live=result.craftLive;
+                if(!guarded||!Array.isArray(live)||!live.length||live.length>6||
+                    new Set(live).size!==live.length||!live.every(i=>indexes.has(i)&&isCraftCommand(commands[i])&&
+                      commands[i].windowId===commands[live[0]].windowId&&commands[i].appId===commands[live[0]].appId)){
+                  entry?.stop.abort();
+                  port?.postMessage(null);
+                  return;
+                }
+                entry.live=new Set(live);
+                entry.next=1;
+              }
               if (indexes.size) {
                 entry.indexes=indexes;
                 entry.snapshot=result.id;
                 result.reviewWrapper=context.turn;
+                if(commands.some(isCraftCommand))result.craftWrapper=context.turn;
               }
             } else if (context.guardSignal && (context.guardSignal.aborted || !context.guardReady)) ready=false;
             port?.postMessage(ready ? result : null);

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { sendWebosCommand } from '$lib/utils/webosLauncher.js';
 	import {
 		bindConversionConfirmation, endConversionConfirmation, stopConversion, bindReviewConfirmation
 	} from '$lib/utils/webosConversion.js';
@@ -4605,7 +4606,8 @@
 	const submitPrompt = async (
 		inputContent: string,
 		inputFiles: any[],
-		bridgeRequest: { userMessageId: string; modelId: string } | null = null
+		bridgeRequest: { userMessageId: string; modelId: string } | null = null,
+		editorMessageId?: string
 	) => {
 		if (selectedModels.includes('')) throw new Error($i18n.t('Model not selected'));
 		if ($selectedFolder && !$chatId && !bridgeRequest) {
@@ -4695,7 +4697,8 @@
 		}
 
 		return await sendMessage(history, userMessageId, {
-			modelId: bridgeRequest?.modelId ?? null
+			modelId: bridgeRequest?.modelId ?? null,
+			editorMessageId
 		});
 	};
 
@@ -5079,10 +5082,19 @@
 			bridge: bridgeRequest = null
 		}: { _raw?: boolean; bridge?: { userMessageId: string; modelId: string } | null } = {}
 	): Promise<BridgeSubmission> => {
-		if (!bridgeRequest && !embedded && sessionStorage.webosParent && window.parent !== window &&
-			/^\/(open|weather|files|calculate)(?:[ \t]+[^\r\n]+)?$/i.test(userPrompt.trim())) {
-			window.parent.postMessage({ type: 'webos:direct-command', text: userPrompt }, sessionStorage.webosParent);
+		if (!bridgeRequest && !embedded && sendWebosCommand(userPrompt)) {
 			return { status: 'rejected' };
+		}
+		// Reserve the response ID before uploads, queues or network waits.
+		// Only Desktop sees the editor selection. Replays and queued requests
+		// get no automatic access to a document that opens later.
+		let editorMessageId: string | undefined;
+		if (!bridgeRequest && webosDocumentScope && $chatId && sessionStorage.webosParent &&
+			window.parent !== window && !document.hidden) {
+			editorMessageId = uuidv4();
+			window.parent.postMessage({
+				type: 'webos:editor-start', thread: $chatId, message: editorMessageId
+			}, sessionStorage.webosParent);
 		}
 		if (embedded && onBeforeNoteSubmit) {
 			try {
@@ -5281,7 +5293,7 @@
 		messageInput?.setText('');
 
 		return (
-			(await submitPrompt(userPrompt, _files, bridgeRequest)) ?? {
+			(await submitPrompt(userPrompt, _files, bridgeRequest, editorMessageId)) ?? {
 				status: 'rejected'
 			}
 		);
@@ -5296,12 +5308,14 @@
 		_history,
 		parentId: string,
 		{
+			editorMessageId,
 			messages = null,
 			modelId = null,
 			modelIdx = null,
 			regenerationPrompt = null,
 			regenerationMessageId = null
 		}: {
+			editorMessageId?: string;
 			messages?: any[] | null;
 			modelId?: string | null;
 			modelIdx?: number | null;
@@ -5353,7 +5367,7 @@
 			const model = getModel(modelId);
 
 			if (model) {
-				let responseMessageId = uuidv4();
+				let responseMessageId = (!queued && selectedModelIds.length === 1 && editorMessageId) || uuidv4();
 				let responseMessage = {
 					parentId: parentId,
 					id: responseMessageId,
