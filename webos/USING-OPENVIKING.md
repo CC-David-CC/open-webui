@@ -34,12 +34,12 @@ The list comes from your desktop. It skips the chat you are using, background se
 
    > Insert “You're invited to the Juniper Picnic.” at the cursor in WordCraft. Read it back and check it.
 
-5. Watch the words appear in WordCraft. The live bar names the target and shows steps as they happen. Look for the message confirming that chat found the text when it read back the change. If a check did not finish, look at the document before repeating your request.
+5. Watch the words appear in WordCraft. The live bar names the document and shows steps as they happen. In the reply, look for **Insert text** and **Read text**. You can expand a step for details. Check the result message to see whether chat found the words when it read them back. If a check did not finish, look at the document before repeating your request.
 6. To try a source, add [Picnic A](examples/picnic-a.txt) under **Files**. Turn on **OpenViking search** in **Settings**. Wait until the note is available and send this request.
 
    > Using the attached notice, insert the Juniper Picnic blue ticket code at the cursor in WordCraft. Read it back and verify it.
 
-   Look for **LILAC-482** in the document. The readback confirms which text reached WordCraft. Compare it with line 9 of the notice to check the answer. You can also ask about the code in a separate message and open the source under that answer. For a clean comparison, use a new chat and a new blank document for each notice. Turning search off still lets the model read an attached file directly.
+   Look for **LILAC-482** in the document. For this kind of request, ask for one short item exactly as written in the note. The readback checks which text reached WordCraft. Compare it with line 9 of the notice to check that chat chose the right item. You can also ask about the code in a separate message and open the source under that answer. For a clean comparison, use a new chat and a new blank document for each notice. Turning search off still lets the model read an attached file directly.
 7. Choose **Stop** on the live bar when you are done. Use **Save** in WordCraft. Wait for the saved message, close the document and reopen it from **Files**. Make sure the words you wanted are there.
 
 **If you take turns**, click **View** or type in the document to take over. Let the current change settle, then ask again when ready. **Undo** steps back through the editor’s changes in order, including yours and chat’s. **Redo** puts the last undone change back if it is still available. Try adding an exclamation point, undoing it, then undoing chat’s previous edit. Check each step in the document. Save the version you want to keep. Reopening a file does not guarantee its old Undo history will be available.
@@ -59,7 +59,7 @@ For separate projects you can pair Open WebUI with one file and AI Chat with the
 | App | Try saying | What to expect |
 | --- | --- | --- |
 | WordCraft | “Select the words Juniper Picnic.” Then “Make the selection bold.” | Chat can read a limited excerpt, select a unique phrase, move the cursor, insert or replace selected text, and apply bold, italic or underline. Use the editor for full page layout. |
-| GridCraft | “Set A1 to 12 and read it back.” | Work on a small group of cells on the active sheet. Save a new workbook first. With AutoSave on, changes including Undo and Redo can be saved automatically. Wait for the account save status. |
+| GridCraft | “Set A1 to 12 and read it back.” | Work on a small group of cells on the active sheet. Save a new workbook first. You can **Undo** after AutoSave. Your old value returns, and GridCraft has another change to save. **Redo** works the same way. If you see **AutoSave pending**, leave the workbook open until it saves or choose **Save** to save now. |
 | PdfCraft | “Rotate the current page clockwise and check the rotation.” | Open a sample PDF first. Chat can inspect page details, go to a page and rotate it. It cannot read the page text or pictures through these controls. Save a copy in PdfCraft. |
 
 **Check the cost.** One request can take more than one paid model call. Open WebUI can take up to six editor steps in one reply, including checks. Expand the model and **CC** amount below that reply to see the calls, token counts and charges. Wait for **Pending** to clear. AI Chat takes one editor action per request. Ask it to read back the result in a second message. Use **Receipts and rates** above AI Chat to see charges. Neither Stop nor Undo reverses model work already performed.
@@ -74,7 +74,7 @@ Ask **exactly the same question** in three **new chats**.
 
 > What is the Juniper Picnic blue ticket code? Use only the attached notice. If the code is missing, reply UNKNOWN. If you find it, give the code and cite the source.
 
-1. **No document.** Choose **New Chat**. Check that **Files** says **No documents attached**. In **Settings**, note your current choices. Turn **Saved information** off and **OpenViking search** on. Send the question. The expected answer is **UNKNOWN**.
+1. **No document.** Choose **New Chat**. Check that **Files** says **No documents attached**. In **Settings**, note your current choices. Turn **Saved information** off and **OpenViking search** on. Send the question. Look for **UNKNOWN** or a request to attach the missing notice. If the model gives a code here, it has no notice to back it up.
 2. **One document.** Choose **New Chat**, then **Files** and **Add a document**. In the prompt inside the chat, choose the file from your device. Select `picnic-a.txt`. On a small screen, reopen **Sources and tools** to check the file. Wait for **In draft**, return to your message and send the same question. Look for **LILAC-482**. Under the answer, select the source for line 9, for example **Source 1 · line 9**. Check the filename and excerpt. Choose **Close source** to return.
 3. **A different document.** Choose **New Chat** again. Add only `picnic-b.txt` and repeat the question. This time, look for **CEDAR-719** and check its source.
 

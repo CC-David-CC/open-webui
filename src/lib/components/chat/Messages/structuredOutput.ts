@@ -44,6 +44,7 @@ export type OutputDetailToken = {
 		id?: string;
 		name?: string;
 		tool_id?: string;
+		tool_type?: string;
 		display_label?: string;
 		running_label?: string;
 		done?: string;
@@ -250,6 +251,8 @@ export function buildToolCallToken(
 	}
 
 	const text = getToolResultText(resultItem);
+	const webosTool =
+		item.tool_type === 'webos' && item.name === name && item.tool_id === 'webos:' + name;
 	return {
 		summary: isPending
 			? 'Tool Approval Needed'
@@ -264,8 +267,9 @@ export function buildToolCallToken(
 			type: 'tool_calls',
 			id: callId,
 			name,
-			// Only server-set builtin ids get fixed labels; a user tool may share a builtin's name.
-			tool_id: item.tool_type === 'builtin' ? item.tool_id : undefined,
+			// Preserve the server's identity for fixed labels. A custom tool may share a name.
+			tool_id: item.tool_type === 'builtin' || webosTool ? item.tool_id : undefined,
+			...(webosTool ? { tool_type: 'webos' } : {}),
 			running_label:
 				typeof item.display_labels?.running === 'string' ? item.display_labels.running : '',
 			display_label:

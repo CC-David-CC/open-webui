@@ -1082,9 +1082,14 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
         catalog.extend((name, commands[i]['appId'], commands[i]['id'], commands[i]['windowId'])
                        for name, i in names.items())
 
+    def reviewed_args(index, args):
+        # The native editor names a single cell A1, even when the model
+        # supplies A1:A1. Use exactly one spelling throughout this request.
+        return craft.canonical_args(guarded[index]['id'], args)
+
     async def invoke(index, args):
         if index in guarded:
-            return await review.execute(index, args)
+            return await review.execute(index, reviewed_args(index, args))
         c = commands[index]
         if c['appId']=='files' and not valid_file_args(c['id'],args):
             return json.dumps({'error':'Use the advertised Files schema and an exact listed .txt path with numeric revision.'})
@@ -1102,7 +1107,7 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
         async def call(**args):
             return await invoke(index, args)
         if index in guarded:
-            call.editor_review = lambda params: (review, index, params)
+            call.editor_review = lambda params: (review, index, reviewed_args(index, params))
             if review.live_craft or review.history_direction:
                 call.live_craft_review = review
         return call
@@ -1136,7 +1141,7 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
         def page_review(params):
             name = params.get('name')
             if isinstance(name, str) and names.get(name) in guarded:
-                return review, names[name], params.get('args')
+                return review, names[name], reviewed_args(names[name], params.get('args'))
         execute.editor_review = page_review
         if review.live_craft:
             execute.live_craft_review = review

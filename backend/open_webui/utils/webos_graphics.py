@@ -106,11 +106,43 @@ class Review:
         self.used, self.inspected = set(), {}
         self.closed = self.busy = False
         self.live_craft, self.step = set(), 0
+        self.cursor_copy, self.copy_tools = None, {}
         self.source_ids, self.instruction = frozenset(), ''
         self.craft_mode = self.expected = None
         self.confirmed, self.completed, self.checked = [], [], False
         self.writes = set()
         self.history_direction = None
+
+    def prepare_copy(self, catalog, exposed, evidence):
+        """Choose a structured action only within a confirmed live WordCraft grant."""
+        if not self.live_craft or self.craft_mode != 'edit' or self.closed or self.step:
+            return
+        choices = [(action, name) for name, app, action, window in catalog
+                   if app == 'wordcraft' and name in exposed and any(
+                       self.items[i]['windowId'] == window and self.items[i]['id'] == action
+                       and self.items[i]['appId'] == app for i in self.live_craft)]
+        if len(dict(choices)) != len(choices) or 'insert-text' not in dict(choices):
+            return
+        # The context service supplies the text as a JSON list after one line
+        # of instructions. Never use file names, chat history or saved preferences.
+        passages = []
+        if self.source_ids and isinstance(evidence, str):
+            try:
+                data = json.loads(evidence.partition('\n')[2])
+                if isinstance(data, list) and all(isinstance(row, dict) for row in data):
+                    passages = [row.get('text') for row in data]
+            except (ValueError, RecursionError):
+                pass
+        self.cursor_copy = craft.CursorCopy.requested(self.instruction, passages)
+        if self.cursor_copy:
+            self.copy_tools = dict(choices)
+
+    def next_copy_tool(self):
+        if self.cursor_copy and self.cursor_copy.passages and not self.closed:
+            if not self.step:
+                return self.copy_tools['insert-text']
+            if self.cursor_copy.verify and self.completed == ['insert-text'] and self.step == 1:
+                return self.copy_tools.get('read-document')
 
     def record(self, command, args, result):
         """Keep bounded facts for the final reply. Do not replay provider claims."""
@@ -154,10 +186,15 @@ class Review:
         # Saved state and checks come from exact editor results. Text and
         # filenames are not echoed into Markdown or presented as instructions.
         if self.step > len(self.completed):
-            return 'I lost confirmation. Check the editor before asking again. Undo is available there.'
+            prior = ' '.join(self.confirmed)
+            return ((prior + ' ' if prior else '') +
+                    'I lost confirmation for the last step. If you stopped, switched files or took over, '
+                    'the editor can block a late request. Check the document before trying again.')
         changed = any(c in craft.MUTATIONS or c in craft.HISTORY for c in self.completed)
         facts = self.confirmed.copy()
-        if self.craft_mode == 'edit' and not changed:
+        if self.cursor_copy and not changed:
+            facts.append('No edit was confirmed. Check that the attached file contains the exact value you want to copy.')
+        elif self.craft_mode == 'edit' and not changed:
             facts.append('No edit was confirmed. Try asking for one specific change.')
         elif not facts:
             facts.append('I could not confirm that action. Check the open editor and ask again.')
@@ -199,6 +236,14 @@ class Review:
         item = self.items[index]
         if index in self.used or self.closed or not isinstance(args, dict):
             return False
+        if self.cursor_copy:
+            tool = self.next_copy_tool()
+            if not tool or self.copy_tools.get(item['id']) != tool:
+                return False
+            if item['id'] == 'insert-text' and not self.cursor_copy.permits(args):
+                return False
+            if item['id'] == 'read-document' and args.get('scope') != 'body':
+                return False
         if item['appId'] in craft.APPS:
             return (craft.valid_args(item['id'], args)
                     and (item['id'] not in craft.HISTORY or (self.history_direction == args.get('direction')

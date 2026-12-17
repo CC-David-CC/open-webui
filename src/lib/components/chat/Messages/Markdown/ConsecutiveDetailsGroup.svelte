@@ -15,6 +15,7 @@
 	import FullHeightIframe from '$lib/components/common/FullHeightIframe.svelte';
 	import type { MCPAppEmbed } from '$lib/components/chat/Messages/MCPApp.svelte';
 	import { agentViewName, type AgentView } from '$lib/components/chat/Messages/agentViews';
+	import { craftLabel, craftSummary } from '$lib/utils/webosCraftLabels.js';
 	import { toolCallLabel } from '$lib/components/chat/Messages/builtinToolLabels';
 
 	import { settings } from '$lib/stores';
@@ -30,6 +31,7 @@
 			type?: string;
 			name?: string;
 			tool_id?: string;
+			tool_type?: string;
 			display_label?: string;
 			running_label?: string;
 			done?: string;
@@ -276,7 +278,7 @@
 			tokens
 				.filter((t) => t?.attributes?.type === 'tool_calls' && !t?.view)
 				.forEach((t) => {
-					const name = t?.attributes?.name ?? 'tool';
+					const name = craftLabel(t?.attributes) || (t?.attributes?.name ?? 'tool');
 					nameCounts[name] = (nameCounts[name] || 0) + 1;
 				});
 
@@ -298,6 +300,7 @@
 		return detail;
 	})();
 
+	$: editorSummary = codeInterpreterCount === 0 ? craftSummary(tokens) : '';
 	$: prefixText = hasActiveDetails ? $i18n.t('Exploring') : $i18n.t('Explored');
 	$: toolLabels = tokens
 		.filter((token) => token.attributes?.type === 'tool_calls')
@@ -306,7 +309,8 @@
 				token.attributes?.status ?? ''
 			)
 				? ''
-				: toolCallLabel(
+				: craftLabel(token.attributes) ||
+					toolCallLabel(
 						token.attributes,
 						token.attributes?.done === 'true',
 						token.attributes?.status === 'failed' ||
@@ -316,13 +320,17 @@
 		);
 	$: toolNames = tokens
 		.filter((token) => token.attributes?.type === 'tool_calls')
-		.map((token) => (token.view ? agentViewName(token.view) : (token.attributes?.name ?? 'tool')));
+		.map((token) =>
+			token.view
+				? agentViewName(token.view)
+				: craftLabel(token.attributes) || (token.attributes?.name ?? 'tool')
+		);
 	$: groupLabel =
 		!hasRejected &&
 		pendingToolTokens.length === 0 &&
 		codeInterpreterCount === 0 &&
 		toolLabels.some(Boolean)
-			? toolLabels.map((label, index) => label || toolNames[index]).join(', ')
+			? editorSummary || toolLabels.map((label, index) => label || toolNames[index]).join(', ')
 			: '';
 </script>
 
@@ -371,11 +379,11 @@
 				{/if}
 
 				<!-- Summary text -->
-				<div class="flex-1 line-clamp-1">
+				<div class="flex-1 {editorSummary ? 'line-clamp-2' : 'line-clamp-1'}">
 					{#if groupLabel}
 						<span
 							class="text-base-400 dark:text-base-500 {hasActiveDetails ? 'shimmer' : ''}"
-							title={`${prefixText} ${summaryText}`}>{groupLabel}</span
+							title={editorSummary || `${prefixText} ${summaryText}`}>{groupLabel}</span
 						>
 					{:else if actionText}
 						<span class="text-base-500 {hasActiveDetails ? 'shimmer' : ''}">{actionText}</span>
@@ -430,7 +438,7 @@
 				{@const pendingCallId = token?.attributes?.id ?? ''}
 				<div class="flex items-center gap-2 py-1 px-1">
 					<span class="text-xs text-base-500 dark:text-base-400 flex-1 min-w-0 line-clamp-1">
-						{token?.attributes?.name ?? $i18n.t('tool')}
+						{craftLabel(token?.attributes) || (token?.attributes?.name ?? $i18n.t('tool'))}
 					</span>
 					{#if token?.attributes?.name !== 'ask_user'}
 						<span class="flex gap-1 shrink-0">

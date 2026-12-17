@@ -3713,6 +3713,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
         )
     metadata['initial_output'] = initial_output
 
+    editor_evidence = ''
     if shared_context and not (review and review.history_direction):
         from open_webui.utils.webos_context import context
         question = metadata.get('base_user_prompt') or ''
@@ -3724,6 +3725,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
             form_data['messages'] = add_or_update_system_message(
                 preferences, form_data['messages'], append=True)
         if shared['evidence']:
+            editor_evidence = shared['evidence']
             form_data['messages'].insert(-1, {'role': 'user', 'content': shared['evidence']})
         # An empty list is authoritative too, including on regeneration after revocation.
         if shared['evidence'] or shared['preferences'] or shared['notice']:
@@ -3736,6 +3738,11 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
         from open_webui.utils.webos_commands import browser_guidance
         exposed = {entry.get('function', {}).get('name') for entry in form_data.get('tools') or []}
         guidance = browser_guidance(browser_catalog, exposed)
+        if review and review.live_craft:
+            review.prepare_copy(browser_catalog, exposed, editor_evidence)
+            if selected_tool := review.next_copy_tool():
+                form_data['tool_choice'] = {'type': 'function', 'function': {'name': selected_tool}}
+                guidance += '\n' + review.cursor_copy.guidance
         if guidance:
             form_data['messages'] = add_or_update_system_message(guidance, form_data['messages'], append=True)
 
@@ -7113,6 +7120,10 @@ async def streaming_chat_response_handler(response, ctx):
                     if craft_mode and (not live_review or live_review.closed or not live_review.completed
                                        or craft_mode == 'history' or stop_reason or live_review.step >= 6):
                         break
+                    if live_review and live_review.cursor_copy and not live_review.next_copy_tool():
+                        # An exact copy and its optional readback have a deterministic
+                        # editor receipt. Never bill a further round for a paraphrase.
+                        break
                     # The provider error is already shown.
                     if finish_reason == 'failed':
                         break
@@ -7131,6 +7142,13 @@ async def streaming_chat_response_handler(response, ctx):
                             'stream': True,
                             'metadata': metadata,
                         }
+
+                        if live_review and live_review.cursor_copy:
+                            # Never carry a forced insert into another round.
+                            verify_name = live_review.next_copy_tool()
+                            if not verify_name:
+                                break
+                            new_form_data['tool_choice'] = {'type': 'function', 'function': {'name': verify_name}}
 
                         if ENABLE_RESPONSES_API_STATEFUL and last_response_id:
                             # The provider already holds its reasoning under previous_response_id.

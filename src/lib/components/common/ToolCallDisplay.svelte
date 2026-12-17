@@ -25,6 +25,7 @@
 		diffStats,
 		type AgentView
 	} from '$lib/components/chat/Messages/agentViews';
+	import { craftLabel } from '$lib/utils/webosCraftLabels.js';
 	import { toolCallLabel } from '$lib/components/chat/Messages/builtinToolLabels';
 	import { settings } from '$lib/stores';
 
@@ -34,6 +35,7 @@
 		id?: string;
 		name?: string;
 		tool_id?: string;
+		tool_type?: string;
 		display_label?: string;
 		running_label?: string;
 		arguments?: string;
@@ -168,7 +170,8 @@
 	$: isPreparing = !isDone && !isRejected && !needsApproval && !needsInput && !isExecuting;
 	$: isActive = isPreparing || isExecuting;
 	$: isError = attributes?.status === 'failed' || (isDone && isToolResultError(result));
-	$: toolName = view ? agentViewName(view) : attributes.name;
+	$: editorLabel = view ? '' : craftLabel(attributes);
+	$: toolName = view ? agentViewName(view) : editorLabel || attributes.name;
 	// Literal keys so the i18n parser picks them up.
 	const viewText = (kind: AgentView['kind'], done: boolean, NAME: string) => {
 		switch (kind) {
@@ -210,7 +213,7 @@
 		(!needsInput &&
 		!isRejected &&
 		!['pending', 'queued', 'requires_approval', 'incomplete'].includes(attributes.status ?? '')
-			? toolCallLabel(attributes, isDone, isError, $i18n.t)
+			? editorLabel || toolCallLabel(attributes, isDone, isError, $i18n.t)
 			: '');
 	$: viewOutput = view ? agentViewOutput(view) : '';
 	$: editStats =
@@ -249,7 +252,7 @@
 		<!-- Embed Mode: Show iframes without collapsible behavior -->
 		<div class="py-1 w-full cursor-pointer">
 			<div class="w-full text-xs text-base-500">
-				{attributes.name}
+				{editorLabel || attributes.name}
 			</div>
 			{#each embeds as embed, idx}
 				<div class="my-2" id={`${componentId}-tool-call-embed-${idx}`}>
@@ -312,13 +315,13 @@
 				<div class="flex-1 min-w-0 flex items-baseline gap-1.5">
 					<div class="min-w-0 line-clamp-1">
 						<!-- Short label (below md) -->
-						<span class="@md:hidden" title={displayLabel ? attributes.name : undefined}
+						<span class="@md:hidden" title={editorLabel || (displayLabel ? attributes.name : undefined)}
 							>{displayLabel || toolName}</span
 						>
 						<!-- Full label (md and above) -->
 						<span
 							class="hidden @md:inline font-normal"
-							title={displayLabel ? attributes.name : undefined}
+							title={editorLabel || (displayLabel ? attributes.name : undefined)}
 						>
 							{#if isRejected}
 								{$i18n.t('Denied {{NAME}}', { NAME: toolName })}
@@ -386,6 +389,11 @@
 				<div
 					class="border border-base-50 dark:border-base-850/30 rounded-2xl my-1.5 p-2.5 space-y-2"
 				>
+					{#if editorLabel}
+						<div class="text-xs text-base-500 break-all">
+							Command <code>{attributes.name}</code>
+						</div>
+					{/if}
 					{#if view && view.kind !== 'edit'}
 						{@const isTruncated = viewOutput.length > RESULT_PREVIEW_LIMIT && !expandedResult}
 						{#if view.kind === 'program'}
