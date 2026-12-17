@@ -2,7 +2,9 @@
 
 OpenViking helps the chat find the part of a document that answers your question. You choose the files. You can also ask ordinary questions with no files at all.
 
-**Start here.** Sign in to the [WebOS desktop](https://ksu.codes/?open=open-webui). To open it from the desktop, choose **APPs**, **Office**, then **Open WebUI**. Use a private chat with a model selected.
+**Start here.** Sign in to the [WebOS desktop](https://ksu.codes/?open=open-webui). To open it from the desktop, choose **APPs**, **Office**, then **Open WebUI**. Use a private chat with one model selected.
+
+**For live editing**, open a saved conversation. In a new chat, send a short message such as “Reply ready” and wait for the reply before you choose an editor. That first reply uses the paid model. Typing `/open` opens an app for you and does not count as that first message.
 
 On a wide window, look for **Sources and tools** on the right. Choose **Hide** for more writing space. On a phone, tablet or narrow window, tap **Sources and tools** above the chat. Tap **Close** or press Escape to get back to your message. You can resize the window without starting over.
 
@@ -37,7 +39,7 @@ The list comes from your desktop. It skips the chat you are using, background se
 
    > Using the attached notice, insert the Juniper Picnic blue ticket code at the cursor in WordCraft. Read it back and verify it.
 
-   Look for **LILAC-482** in the document. Open the source under the reply and compare it with the notice. For a clean comparison, use a new chat and a new blank document for each notice. Turning search off still lets the model read an attached file directly.
+   Look for **LILAC-482** in the document. The readback confirms which text reached WordCraft. Compare it with line 9 of the notice to check the answer. You can also ask about the code in a separate message and open the source under that answer. For a clean comparison, use a new chat and a new blank document for each notice. Turning search off still lets the model read an attached file directly.
 7. Choose **Stop** on the live bar when you are done. Use **Save** in WordCraft. Wait for the saved message, close the document and reopen it from **Files**. Make sure the words you wanted are there.
 
 **If you take turns**, click **View** or type in the document to take over. Let the current change settle, then ask again when ready. **Undo** steps back through the editor’s changes in order, including yours and chat’s. **Redo** puts the last undone change back if it is still available. Try adding an exclamation point, undoing it, then undoing chat’s previous edit. Check each step in the document. Save the version you want to keep. Reopening a file does not guarantee its old Undo history will be available.
@@ -45,6 +47,8 @@ The list comes from your desktop. It skips the chat you are using, background se
 **On a phone**, open **Sources and tools** above the chat. Tap **View** to take over in the editor and **Back to chat** to return. The live bar stays in chat even when the document is on a separate screen.
 
 ### Two documents open at once
+
+Open each document from **Files**. To write in B while A is linked, press **Stop**, choose B in **Tools**, and check B’s name on the live bar. Say “Insert a greeting in this document.” Typing a name into your message cannot switch the selected window.
 
 One chat can work on one selected window at a time. If two WordCraft windows say **Untitled**, save each under a different name first. Check the file and window in **Tools**. Choose **Stop** before selecting a different document. A late reply cannot move an old edit to the new selection. Switching documents does not erase the first document’s chat history. Start a new chat to keep the contents separate.
 
@@ -136,6 +140,8 @@ For a direct desktop request, type `/calculate 37*24` in the message box and con
 | A switch did not save | Use **Refresh** and check the scope. If you just updated WebOS, save your draft before reloading the desktop and reopening the app. |
 
 ## Using AI Chat instead
+
+Open a saved chat or wait for the first reply in a new one. Choose your editor in **Tools**. AI Chat can perform one editor action per message. Try “Insert ‘Hello’ at the cursor in WordCraft.” Wait for the result, then send “Read the document in WordCraft.” Open WebUI can combine the edit and check in one reply.
 
 **AI Chat** has the same **Sources and tools** menu and uses its own conversation history. Choose **Add from My Files** for an existing WebOS document. It starts read-only. **Edit** allows changes to the original. **Pause** suspends access, **Resume** restores reading and **Remove** unshares it without deleting the original. Keep a copy before allowing edits. A file shared with one chat is not automatically attached to another.
 

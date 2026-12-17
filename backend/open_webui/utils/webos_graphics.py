@@ -164,8 +164,9 @@ class Review:
         if changed:
             if self.expected:
                 if self.checked:
-                    facts.append('I read it back and found the expected ' +
-                                 {'text':'text.', 'cells':'values.', 'rotation':'rotation.'}[self.expected[0]])
+                    facts.append({'text': 'I read the document and found the text sent to WordCraft.',
+                                  'cells': 'I read the cells and found the values sent to GridCraft.',
+                                  'rotation': 'I checked the page and its new rotation.'}[self.expected[0]])
                 else:
                     facts.append('Check the result in the editor. I could not verify it by reading it back.')
             app = craft.application(self.completed[-1])

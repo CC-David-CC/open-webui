@@ -3480,12 +3480,26 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
                         review = None
                 commands = await open_commands(event_caller, metadata['session_id'], review=review,
                                                confirm=bool(shared_context and webos_files), catalog=browser_catalog)
+            missing_editor = False
+            if not blank and not blank_commands and not (review and review.craft_mode):
+                from open_webui.utils.webos_craft import requested_editor
+                submitted = metadata.get('user_message')
+                requested = (requested_editor(submitted.get('content'))
+                             if isinstance(submitted, dict) and submitted.get('role') == 'user' else None)
+                if requested and not any(app == requested for _, app, _, _ in browser_catalog):
+                    # Keep the paid turn and its receipt. Suppress an unverified
+                    # provider preamble before it reaches a stream or history.
+                    missing_editor = True
+                    commands = {}
+                    browser_catalog.clear()
             tools_dict.update(commands)
             selected = {'ask_user', 'write_todos'} if commands and not blank else set()
-            if review and (review.history_direction or review.craft_mode):
+            if missing_editor or review and (review.history_direction or review.craft_mode):
                 # Keep the selected editor isolated. References still arrive
                 # through the signed, rechecked WebOS context below.
-                if review.craft_mode:
+                if missing_editor:
+                    metadata['webos_craft_mode'] = 'choose'
+                elif review.craft_mode:
                     metadata['webos_craft_mode'] = review.craft_mode
                 form_data['parallel_tool_calls'] = False
                 tools_dict = commands
@@ -4798,9 +4812,8 @@ async def non_streaming_chat_response_handler(response, ctx):
         from open_webui.utils.webos_commands import blank_usage
         data = response_data if isinstance(response_data, dict) else {}
         text = 'No action was sent. Check the selected editor and ask again in a streaming chat.'
-        if metadata['webos_craft_mode'] == 'save':
-            from open_webui.utils.webos_craft import SAVE_HELP
-            text = SAVE_HELP
+        from open_webui.utils.webos_craft import LIVE_HELP
+        text = LIVE_HELP.get(metadata['webos_craft_mode'], text)
         response_data = dict(usage=blank_usage(data), choices=[dict(
             index=0, finish_reason='stop', message=dict(role='assistant', content=text))])
         response = (JSONResponse(response_data, status_code=response.status_code, background=response.background)
@@ -7324,9 +7337,8 @@ async def streaming_chat_response_handler(response, ctx):
                 if needs_receipt():
                     text = (live_review.receipt() if live_review else
                             'No action was sent. Choose the matching editor in Sources and tools and ask again.')
-                    if craft_mode == 'save':
-                        from open_webui.utils.webos_craft import SAVE_HELP
-                        text = SAVE_HELP
+                    from open_webui.utils.webos_craft import LIVE_HELP
+                    text = LIVE_HELP.get(craft_mode, text)
                     output.append(dict(type='message', id=output_id('msg'), role='assistant', status='completed',
                                        content=[dict(type='output_text', text=text)]))
                     content_parts[:] = [get_output_text(output)]

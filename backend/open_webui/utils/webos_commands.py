@@ -1009,7 +1009,7 @@ async def open_commands(caller, session_id, *, confirm=False, catalog=None, blan
         return {}
     if live:
         review.craft_mode = craft.live_request(review.instruction, guarded[next(iter(live))]['appId'])
-        if review.craft_mode == 'save':
+        if review.craft_mode in craft.LIVE_HELP:
             return {}
     directions = {app: direction for app in craft.APPS
                   if review and (direction := craft.history_request(review.instruction, app))}

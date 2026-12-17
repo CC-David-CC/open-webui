@@ -111,6 +111,50 @@ def named_editors(text):
     return {name+'craft' for name in re.findall(r'\b(word|grid|pdf)[ -]?craft\b', _instruction(text))}
 
 
+# The selected window is the only destination. A file name in a sentence
+# cannot identify a window, even when two windows have the same title.
+_DOCUMENT = r'(?:files?|documents?|drafts?|windows?|workbooks?|spreadsheets?|pdfs?|docx|xlsx)'
+_SUFFIX = r'\.(?:docx?|xlsx?|ods|odt|pdf|txt|rtf|md|csv|pptx?)\b'
+
+
+def other_destination(text):
+    """Decline ambiguous editor targets. This never chooses a target from text."""
+    if not isinstance(text, str):
+        return None
+    request = _instruction(text)
+    if (re.match(r'(?:(?:can|could|would|will) you\s+)?(?:please[ ,]+)?'
+                 r'(?:read|summari[sz]e|show|which|why|how|what|when|where|who)\b', request)
+            and re.search(r'\b(?:attached|shared|source|uploaded|reference|notes?)\b', request)
+            and not re.search(r'\b(?:edit|change|revise|insert|update|write|turn|rotate|put|add|replace|append|copy)\b',
+                              request)):
+        return None
+    if re.search(r'\b(?:add|make|save|create|edit|update|change|remove|delete|write)\s+'
+                 r'(?:(?:my|the|this|a|an|new|saved|your)\s+){0,3}(?:memory|memories|preferences?)\b'
+                 r'|\b(?:to|into|in|on)\s+(?:(?:my|the|our|your|saved|private|shared|attached)\s+){1,3}'
+                 r'(?:notes?|memor(?:y|ies)|preferences?)\b', request):
+        # "What's in my notes?" is a question, not a memory change.
+        if re.search(r'\b(?:add|insert|put|append|make|save|create|change|edit|update|remove|delete|write)\b', request):
+            return 'notes'
+    if re.search(r'\b(?:in|into|on)\s+(?:the\s+)?quoted text\b'
+                 r'|\b(?:add|append|insert|put|write|copy)\b.{1,130}\bto\s+quoted text\b'
+                 r'|\b(?:another|other|different|separate|first|second|third|last|next|previous|both|all|each|every|new)'
+                 r'\s+(?:(?:two|open|selected|word ?craft|grid ?craft|pdf ?craft|word|pdf)\s+){0,3}' + _DOCUMENT + r'\b'
+                 r'(?!(?: page| paragraph)\b)|\b' + _DOCUMENT + r'\s+(?:called|named|titled|number\s+\d+|#\s*\d+|[a-z]\b|\d+\b|quoted text)'
+                 r'|\b(?:word|grid|pdf)[ -]?craft\s+(?:window\s+)?#?\s*\d+\b', request):
+        return 'target'
+    # The name of a source can be supplied as input. Quoted content such
+    # as Insert “See Budget.xlsx” is data, including the file extension.
+    body = re.sub(r'^(?:please[ ,]+)?(?:using|from|based on|with|use)\s+[^,;\n]{1,180}?'
+                  r'(?:,\s*|\s+(?:to|and)\s+)', '', request)
+    body = re.sub(r'\b(?:from|using|based on)\s+[^,;\n]{0,140}?' + _SUFFIX, '', body)
+    if (re.search(_SUFFIX, body)
+            or re.search(r'\b(?:in|into|to|on|of|open|edit|update|revise|read|change)\s+'
+                         r'(?:(?:the|my|file|document|workbook)\s+){0,3}["“‘\x60\x27]'
+                         r'[^"”’\x60\x27\n]{1,200}?' + _SUFFIX + r'["”’\x60\x27]', text, re.I)):
+        return 'target'
+    return None
+
+
 def allowed_source_action(command, text):
     """Narrow a live editor's tools to the current direct instruction, with or without sources.
 
@@ -122,6 +166,8 @@ def allowed_source_action(command, text):
         return False
     if command in HISTORY:
         return history_request(text, application(command)) is not None
+    if other_destination(text):
+        return False
     request = _instruction(text)
     read_only = command in READ_ACTIONS
     if read_only:
@@ -152,7 +198,8 @@ def allowed_source_action(command, text):
     names = named_editors(text)
     if names and names != {app}:
         return False
-    if re.search(r'\b(?:in|with|using|to)\s+(?:the\s+)?(?:calculator|weather|files|text editor|document editor)\b', request):
+    if re.search(r'\b(?:in|into|with|using|to)\s+(?:(?:the|my|our)\s+)?'
+                 r'(?:calculator|weather|calendar|reminders|contacts|files|text editor|document editor)\b', request):
         return False
     clause = re.split(r'[!?;\n]|\.\s', request, maxsplit=1)[0]
     for _ in range(3):
@@ -184,6 +231,13 @@ def allowed_source_action(command, text):
         return any(re.match('(?:'+pattern+r')\b', step) for step in steps)
 
     read = bool(re.match(r'(?:read|show|inspect|check|review|look at|what|which|how many|tell me|verify)\b', clause))
+    # A reference question must retain the ordinary chat and citation
+    # path, even when its subject is itself a document, PDF or spreadsheet.
+    if ((read or starts('summari[sz]e')) and
+            re.search(r'\b(?:attached|attachment|shared|reference|uploaded|source|notes?|openviking)\b', clause)
+            and not re.search(r'\b(?:at|into|in|to)\s+(?:(?:my|the|this|open|current|active)\s+){0,3}'
+                              r'(?:cursor|selection|editor|word ?craft|grid ?craft|end of|start of)\b', clause)):
+        return False
     if command.startswith('pdf-'):
         rotate = bool(starts('rotate') and (names or re.search(r'\b(?:page|pdf|it|left|right|clockwise)\b', clause))
                       or starts('turn') and re.search(r'\bturn (?!to\b).*(?:left|right|clockwise)\b', clause))
@@ -236,6 +290,17 @@ SAVE_HELP = ('Chat did not save the file. Use Save in the editor to keep your ch
              'In GridCraft, you can also check AutoSave.')
 
 
+LIVE_HELP = {
+    'save': SAVE_HELP,
+    'choose': ('No action was sent. In a saved chat, open Sources and tools, select Tools, '
+               'then choose the editor under Live editing and ask again.'),
+    'target': ('No action was sent. To change documents, press Stop, then choose the file and window in '
+               'Sources and tools. Ask again using “this document” instead of a file name.'),
+    'notes': ('No action was sent. Live editing only changes the selected document. '
+              'For saved memories, open Assistant. To edit a note, open it in its editor.'),
+}
+
+
 def direct_save(text):
     """Only explicit save requests in a live session. Do not intercept 'save time' or 'save money'."""
     return isinstance(text, str) and re.fullmatch(
@@ -251,6 +316,9 @@ def live_request(text, app):
     """Describe the receipt this foreground request needs. This never grants a command."""
     if direct_save(text):
         return 'save'
+    destination = other_destination(text)
+    if destination:
+        return destination
     actions = {cmd for cmd in SCHEMAS if allowed_source_action(cmd, text)}
     selected = {cmd for cmd in actions if application(cmd) == app}
     if not selected:
@@ -260,6 +328,24 @@ def live_request(text, app):
     if selected.intersection(MUTATIONS):
         return 'edit'
     return 'view' if selected.difference(READ_ACTIONS) else 'read'
+
+
+def requested_editor(text):
+    """A direct instruction to an explicitly named editor, even if no tools are available."""
+    if not isinstance(text, str):
+        return None
+    apps = named_editors(text)
+    if len(apps) != 1:
+        return None
+    app, = apps
+    mode = live_request(text, app)
+    if mode in ('edit', 'view', 'history'):
+        return app
+    # General questions like "What is WordCraft?" stay ordinary chat.
+    if mode == 'read' and re.match(r'^(?:(?:can|could|would|will) you )?(?:please[ ,]+)?'
+                                   r'(?:read|inspect|review|summari[sz]e|verify)\b', _instruction(text)):
+        return app
+    return None
 
 
 def allowed_live_args(command, args, text):
