@@ -130,9 +130,84 @@ async def persisted(response, body, model, request, user):
     ):
         await m.process_chat_response(response, ctx)
     assert saved['done'] and saved['usage']['total_tokens'] == 21
-    for raw in ['hidden', '[[ok]]', '[[bad]]', '<thought>']:
+    for raw in ['hidden', '[[ok]]', '[[bad]]', '<thought>', '000000007', '999999999', 'citation_labels']:
         assert raw not in str(events) and raw not in str(saved), raw
     return m.get_output_text(saved['output'])
+
+
+async def citations(user, run):
+    import httpx
+    from fastapi import HTTPException
+    from open_webui.utils import webos_context as c
+
+    labels = ['e' * 24, '1' * 24, '7' * 24]
+    links = [dict(label=label, line=i) for i, label in enumerate(labels, 9)]
+    tags = ['A000000007A', 'B000000007B', 'C000000007C']
+    mapping = dict(reversed(list(zip(labels, tags))))
+    old = dict(links=links, evidence='quoted', notice='', preferences='')
+    ranked = dict(old, citation_labels=mapping)
+    draw = Mock(side_effect=[7, 999999999, 0, 8])
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    chat = str(uuid4())
+    with (
+        patch.dict(os.environ, WEBOS_SESSION_SECRET='offline'),
+        patch.object(c, 'secrets', NS(randbelow=draw)),
+        patch.object(c, 'snapshots', AsyncMock(return_value=[])),
+        patch.object(c.webos_session, 'exchange', AsyncMock(return_value={'subject': user.id})),
+        patch.object(c.httpx, 'AsyncClient', return_value=client),
+    ):
+        async def fetch(reply, key):
+            client.post.return_value = httpx.Response(200, json=reply)
+            result = await c.context(user, chat, question='Test')
+            payload = client.post.await_args.kwargs['json']
+            assert payload['question'] == 'Test' and payload['citation_key'] == key
+            assert 'citation_labels' not in result and result['links'] == reply['links']
+            return result['reply_labels']
+
+        assert await fetch(ranked, '000000007') == tags
+        # Regenerate against the same links. Aliases must change without rewriting source buttons.
+        new_tags = ['A999999999A', 'B999999999B', 'C999999999C']
+        fresh = await fetch(dict(old, citation_labels=dict(zip(labels, new_tags))), '999999999')
+        assert fresh == new_tags
+        assert await fetch(dict(old, reply_labels=['injected']), '000000000') == labels
+        assert await fetch(dict(old, links=[]), '000000008') == []
+        click = dict(name='file.md', line=9, text='quoted')
+        client.post.return_value = httpx.Response(200, json=click)
+        assert await c.context(user, chat, label=labels[0]) == click
+        assert 'citation_key' not in client.post.await_args.kwargs['json']
+        assert draw.call_count == 4 and all(call.args == (1_000_000_000,) for call in draw.call_args_list)
+
+    def rejected(raw):
+        try:
+            c._question_reply(httpx.Response(200, content=raw), '000000007')
+        except HTTPException as exc:
+            assert exc.status_code == 409
+        else:
+            raise AssertionError('accepted invalid citation mapping')
+
+    for bad in [None, {}, [], tags, {**mapping, 'z' * 24: 'extra'}, {labels[0]: tags[0]},
+                dict(zip(labels, reversed(tags))), dict(zip(labels, new_tags)),
+                {**mapping, labels[0]: tags[1]}, {**mapping, labels[0]: 'a000000007a'},
+                {**mapping, labels[0]: tags[0] + ' '}, {**mapping, labels[0]: None}]:
+        rejected(json.dumps(dict(old, citation_labels=bad)))
+    for bad in [None, [], links + [links[0]], [links[0]] * 2, [dict(label='E' * 24, line=1)],
+                [dict(label=tags[0], line=9)], [dict(links[0], line=True)], [dict(links[0], alias=tags[0])]]:
+        rejected(json.dumps(dict(ranked, links=bad)))
+    rejected(json.dumps(dict(old, links=[], citation_labels={})))
+    raw = json.dumps(ranked)
+    rejected('{"citation_labels": null,' + raw[1:])
+    rejected(raw.replace('"citation_labels": {', '"citation_labels": {"' + labels[0] + '": null,'))
+
+    for stream in (True, False):
+        for keys, answer, expected in [
+            (tags, '[[B000000007B]] [[A000000007A]] [[C000000007C]]', '(Source 2) (Source 1) (Source 3)'),
+            (fresh, '[[A000000007A]] [[B999999999B]]', '(unverified source) (Source 2)'),
+            (tags, '[[' + labels[0] + ']] [[a000000007a]]', '(unverified source) (unverified source)'),
+            (labels, '[[' + labels[0] + ']]', '(Source 1)'),
+            ([], '[[A000000007A]]', '(unverified source)'),
+        ]:
+            assert await run(labels=keys, streaming=stream, answer=answer) == expected
 
 
 async def routes():
@@ -188,8 +263,9 @@ async def routes():
             assert all('hidden' not in str(delta) and '<think>' not in str(delta) for delta in deltas)
         return ''.join(d.get('content', '') for d in deltas)
 
-    binding = webos_session.current.set(dict(uid=user.id, key='offline'))
+    binding = webos_session.current.set(dict(uid=user.id, key='offline', subject=user.id, session='test'))
     try:
+        await citations(user, run)
         assert await run(labels=['ok']) == 'É (Source 1) (unverified source)'
         assert await run(labels=[]) == 'É (unverified source) (unverified source)'
         assert await run(labels=['ok'], streaming=False) == 'A (Source 1)'

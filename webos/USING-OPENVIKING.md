@@ -27,7 +27,7 @@ Ask **exactly the same question** in three **new chats**.
 
 Choose **New Chat** and restore your original settings when you finish. Charges depend on model use. Check the CC price and receipts in the chat. Sending another question or using a tool can add to the cost.
 
-A language model can guess or make mistakes. A source link lets you check the text it received. Check the passage itself before relying on an answer. A full-text answer can appear without a passage link.
+**How to check the answer.** Look under the reply for the source buttons. Open the one for line 9 and read the sentence in the notice. The code should match the reply. A model can guess, quote the wrong passage or copy a reference incorrectly. If the reply says **unverified source**, check the text yourself before relying on it. A full-text answer can appear without a passage link.
 
 ## Choose what the chat can read
 
@@ -68,7 +68,7 @@ Use a chat without attachments for these examples. Choose **Tools**. Both tool p
 - **Open an app yourself** lets you type an app name such as Weather and choose **Open**. Confirm the launch. Opening a window by itself shares no files.
 - Turn a permission off to withdraw it for future actions in the indicated scope. Previously delivered answers and approved changes remain.
 
-For a direct desktop request you can also type `/weather Portland, Maine` or `/files` in the message box. Enable app requests first and review the confirmation. The desktop displays direct results separately. Check the forecast time and any cached-data notice.
+For a direct desktop request, type `/calculate 37*24` in the message box and confirm. To try `/weather Portland, Maine` or `/files`, enable **Ask to use apps** first. Review each confirmation. The desktop displays direct results separately. Check the forecast time and any cached-data notice. A place can use a state abbreviation such as **Portland, ME**.
 
 ## If something is missing
 

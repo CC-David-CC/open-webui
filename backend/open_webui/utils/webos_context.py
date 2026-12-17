@@ -1,5 +1,7 @@
 """WebOS foreground context. Resolve membership and ownership in WebUI's database."""
 import os
+import re
+import secrets
 from pathlib import PurePath
 from uuid import UUID
 
@@ -46,12 +48,47 @@ async def snapshots(user, chat_id, ids=None):
         return sources
 
 
+def _question_reply(response, key):
+    # JSON normally keeps only the last occurrence of a repeated key.
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        reply = response.json(object_pairs_hook=unique)
+        links = reply['links']
+        if not isinstance(links, list) or len(links) > 3:
+            raise ValueError
+        expected = {}
+        for letter, hit in zip('ABC', links):
+            if (not isinstance(hit, dict) or set(hit) != {'label', 'line'}
+                    or not re.fullmatch('[a-f0-9]{24}', hit['label']) or hit['label'] in expected
+                    or type(hit['line']) is not int or hit['line'] < 1):
+                raise ValueError
+            expected[hit['label']] = letter + key + letter
+
+        # Keep link order for Source N. Only older brokers omit the mapping on hits.
+        if 'citation_labels' in reply:
+            if not expected or reply.pop('citation_labels') != expected:
+                raise ValueError
+            reply['reply_labels'] = list(expected.values())
+        else:
+            reply['reply_labels'] = list(expected)
+        return reply
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(409, 'Document references changed. Ask again.') from None
+
+
 async def context(user, chat_id, ids=None, **payload):
     webos_session.credential(user)
     grant = webos_session.current.get()
     sources = await snapshots(user, chat_id, ids)
     if ids and ids != await permitted_files(user, chat_id, ids):
         raise HTTPException(409, 'Check your current chat attachments.')
+    if 'question' in payload:
+        payload['citation_key'] = f'{secrets.randbelow(1_000_000_000):09d}'
     endpoint = webos_session.EXCHANGE.rsplit('/', 1)[0] + '/context'
     async with httpx.AsyncClient(trust_env=False, timeout=95) as client:
         response = await client.post(endpoint, headers={'Authorization':'Bearer ' + os.environ['WEBOS_SESSION_SECRET']},
@@ -63,7 +100,7 @@ async def context(user, chat_id, ids=None, **payload):
         raise HTTPException(409, 'Attachments changed. Ask again.')
     if (await webos_session.exchange({'session': grant['session']}))['subject'] != grant['subject']:
         raise HTTPException(403)
-    reply = response.json()
+    reply = _question_reply(response, payload['citation_key']) if 'question' in payload else response.json()
     if ids and len(ids) != len(sources):
         reply['notice'] = ('Only text, Markdown and DOCX uploads support document search. ' +
                            reply.get('notice', '')).strip()

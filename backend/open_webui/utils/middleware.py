@@ -3684,7 +3684,7 @@ async def process_chat_payload(request, form_data, user, metadata, model, *, bla
             form_data['messages'].insert(-1, {'role': 'user', 'content': shared['evidence']})
         # An empty list is authoritative too, including on regeneration after revocation.
         if shared['evidence'] or shared['preferences'] or shared['notice']:
-            metadata['webos_reply_labels'] = [hit['label'] for hit in shared['links']]
+            metadata['webos_reply_labels'] = shared['reply_labels']
         details = {'webosSources': shared['links'], 'webosNotice': shared['notice']}
         await Chats.upsert_message_to_chat_by_id_and_message_id(chat_id, metadata['message_id'], details, touch=False)
         await event_emitter({'type': 'chat:completion', 'data': details})

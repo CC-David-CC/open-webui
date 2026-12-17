@@ -51,15 +51,23 @@ OpenViking ranks eligible text, Markdown and DOCX passages from the
 current conversation. The service validates the chat, user and file
 references again before using the answer or reopening an excerpt. Full
 reads, summaries and saved preferences can work without any ranked source.
-The [WebOS parent](https://github.com/CC-David-CC/WebOS/tree/webos/assistant-sidebar/deploy/openviking)
+The [WebOS parent](https://github.com/CC-David-CC/WebOS/tree/webos/source-citations/deploy/openviking)
 owns the shared settings and retrieval code. In this repository the launcher
 lives in `webos/app.mjs`, the file bridge in `src/lib/utils/webosDocuments.js`
 and the conversation controls in `src/lib/components/chat`.
 
-Run the offline launcher and renderer checks from this repository.
+For ranked answers, `backend/open_webui/utils/webos_context.py` requests short
+references that apply to one answer. The server checks every reference before
+using it for inline citations. Source buttons and saved chats keep their original
+passage IDs. The server checks access again when the reader opens a source.
+During a rolling update an older broker can still return its original labels.
+
+Run the offline launcher and renderer checks from this repository. The Python
+test uses the Open WebUI backend environment and a simulated provider.
 
 ```sh
 node --test webos/*.test.mjs
+python3 webos/reply_text.py
 ```
 
 ## Metered chat
