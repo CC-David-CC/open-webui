@@ -1642,6 +1642,7 @@ async def generate_chat_completion(
                     [{'type': 'text', 'text': text, 'cache_control': cache_control}] if cache_control and text else text
                 )
 
+    reply_text = None
     if api_config.get('webos') and not is_responses:
         webos.prepare_chat(payload, headers, metadata, user.id if user else None)
         if webos_session.EXCHANGE:
@@ -1649,6 +1650,9 @@ async def generate_chat_completion(
             if not metadata or not metadata.get('message_id') or not await Chats.get_chat_by_id_and_user_id(metadata.get('chat_id'), user.id):
                 raise HTTPException(403, 'Save a private conversation before sending')
             headers['Authorization'] = 'Bearer ' + webos_session.credential(user)
+            labels = metadata.get('webos_reply_labels')
+            if isinstance(labels, list) and not (metadata.get('webos_blank') or metadata.get('webos_conversion')):
+                reply_text = webos.ReplyText(labels)
 
     is_streaming_request = bool(payload.get('stream', False))
     if not is_streaming_request:
@@ -1730,8 +1734,9 @@ async def generate_chat_completion(
                     )
 
             streaming = True
+            lines = stream_wrapper(r, relay)
             return StreamingResponse(
-                stream_wrapper(r, relay),
+                reply_text.stream(lines) if reply_text else lines,
                 status_code=r.status,
                 headers=_clean_proxy_headers(r.headers),
             )
@@ -1763,6 +1768,8 @@ async def generate_chat_completion(
             if is_responses and isinstance(response, dict):
                 response = convert_responses_result(response)
 
+            if reply_text and isinstance(response, dict):
+                response = reply_text.completion(response)
             return response
     except Exception as e:
         log.exception(e)

@@ -144,6 +144,30 @@ loopback exception for the local browser test.
   Include the app origin in the desktop frame policy and preserve streaming and
   WebSocket upgrades through the isolated test proxy.
 
+## WebOS document replies and deletion
+
+The signed-in adapter supplies an explicit list of source labels for each
+reply. A direct read or saved memory has no passage labels. Only a label in
+the current list can become a numbered source. Opening the source still
+checks current access. The Chat Completions adapter filters inline thought
+blocks and formats citations before saving contextual replies. The browser
+also handles earlier saved messages and uses the same visible answer for Copy.
+
+When native retrieval is bypassed, the upload route can extract text without
+building a native collection. Deletion still checks ownership, deletes the file
+record and removes the stored upload. It skips native vector cleanup only for
+completed extractions without a collection or knowledge link in this profile.
+OpenViking manages its own snapshot lifetime.
+
+Run the following checks from the repository root with the backend Python
+environment and Node available. The Python checks use disposable local fixtures.
+
+```sh
+python -B webos/reply_text.py
+python -B webos/upload_deletion.py
+node --test webos/reply-renderer.test.mjs
+```
+
 ## Accounting
 
 Saved chat and assistant IDs map to user-scoped QCodex thread and turn UUIDs.

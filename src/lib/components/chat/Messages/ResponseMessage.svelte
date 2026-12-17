@@ -1,22 +1,7 @@
 <script lang="ts">
+	import { webosReply } from '$lib/utils/webosReply.js';
 	let sourceText = '';
 	type SourceLink = {label: string; line: number};
-	function renderReferences(text: string, links?: SourceLink[]) {
-		if (!links || !text) return text;
-		return text.replace(/\[\[([^\]\n]+)\]\]/g, (_, label) => {
-			const index = links.findIndex(hit => hit.label === label);
-			return index === -1 ? '(unverified source)' : '(Source ' + (index + 1) + ')';
-		});
-	}
-	function sourceOutput(output: OutputItem[] | undefined, links?: SourceLink[]) {
-		if (!links || !output) return output;
-		return output.map(item => {
-			if (item.type !== 'message' || !Array.isArray(item.content)) return item;
-			return {...item, content: item.content.map(part =>
-				typeof part.text === 'string' ? {...part, text: renderReferences(part.text, links)} : part
-			)};
-		});
-	}
 	async function openWebOSSource(label: string) {
 		const target = chatId;
 		const result = await fetch('/api/v1/webos/source/' + encodeURIComponent(target) + '/' + encodeURIComponent(label), {
@@ -264,8 +249,9 @@
 		(model?.info?.meta?.capabilities?.status_updates ?? true) &&
 		statusEntries.length > 0 &&
 		!(statusEntries.at(-1)?.hidden ?? false);
+	$: replyView = webosReply(message);
 	$: visibleResponseContent =
-		getOutputText(message.output) || removeAllDetails(message.content ?? '');
+		getOutputText(replyView.output) || removeAllDetails(replyView.content ?? '');
 	$: hasResponseContent = Boolean((message.content ?? '').trim() || message.output?.length);
 
 	let edit = false;
@@ -1001,8 +987,8 @@
 									{chatId}
 									{onOpenArtifacts}
 									messageId={message.id}
-									content={renderReferences(message.content ?? '', message.webosSources)}
-									output={sourceOutput(message.output, message.webosSources)}
+									content={replyView.content ?? ''}
+									output={replyView.output}
 									sources={citationSources}
 									floatingButtons={message?.done &&
 										!readOnly &&

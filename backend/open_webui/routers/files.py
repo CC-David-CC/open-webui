@@ -39,6 +39,7 @@ from open_webui.models.config import Config
 from open_webui.models.files import (
     FileForm,
     FileListResponse,
+    FileModel,
     FileModelResponse,
     Files,
 )
@@ -1046,6 +1047,24 @@ async def rename_file_by_id(
 # Delete File By Id
 
 
+async def _webos_extraction_only(file: FileModel, db: AsyncSession) -> bool:
+    # Use the processing result because the visible filename can change.
+    # In bypass mode index_file stores text and a hash. Native indexing also
+    # records meta.collection_name, even if bypass is enabled later.
+    meta = file.meta or {}
+    data = file.data or {}
+    return (
+        bool(os.getenv('WEBOS_SESSION_EXCHANGE'))
+        and bool(file.path and file.hash)
+        and data.get('status') == 'completed'
+        and isinstance(data.get('content'), str)
+        and 'collection_name' not in meta
+        and isinstance(meta.get('data'), dict)
+        and not meta['data'].get('knowledge_id')
+        and await Config.get('rag.bypass_embedding_and_retrieval', db=db) is True
+    )
+
+
 @router.delete('/{id}')
 async def delete_file_by_id(
     request: Request, id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
@@ -1072,11 +1091,13 @@ async def delete_file_by_id(
             except Exception as e:
                 log.debug('KB embedding cleanup for %s: %s', knowledge.id, e)
 
+        extraction_only = not knowledges and await _webos_extraction_only(file, db)
         result = await Files.delete_file_by_id(id, db=db)
         if result:
             try:
                 await asyncio.to_thread(Storage.delete_file, file.path)
-                await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'file-{id}')
+                if not extraction_only:
+                    await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'file-{id}')
             except Exception as e:
                 log.exception(e)
                 log.error('Error deleting files')

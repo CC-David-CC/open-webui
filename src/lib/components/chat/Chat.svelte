@@ -3,6 +3,7 @@
 		bindConversionConfirmation, endConversionConfirmation, stopConversion, bindReviewConfirmation
 	} from '$lib/utils/webosConversion.js';
 	import { bindBlankConfirmation, endBlankConfirmation, stopBlank } from '$lib/utils/webosBlank.js';
+	import { webosReply } from '$lib/utils/webosReply.js';
 	import WebOSReceipt from './WebOSReceipt.svelte';
 	import { getMachines } from '$lib/apis/machines';
 	import { resolveToolApprovalMode } from '$lib/utils/toolPermissions';
@@ -2931,8 +2932,10 @@
 	onDestroy(() => releaseCallWakeLock());
 
 	const bridgeCancellations = new Map<string, () => void>();
-	const visibleMessageText = (message: any) =>
-		getOutputText(message?.output) || removeAllDetails(message?.content ?? '');
+	const visibleMessageText = (message: any) => {
+		const view = message?.role === 'assistant' ? webosReply(message) : message;
+		return getOutputText(view?.output) || removeAllDetails(view?.content ?? '');
+	};
 
 	const generateVoiceChatMetadata = async (
 		_chatId: string,
@@ -3212,10 +3215,7 @@
 		}
 
 		const ttsSplitOn = $config?.audio?.tts?.split_on ?? 'punctuation';
-		const messageContentParts = getMessageContentParts(
-			getOutputText(message?.output) || removeAllDetails(message?.content ?? ''),
-			ttsSplitOn
-		);
+		const messageContentParts = getMessageContentParts(visibleMessageText(message), ttsSplitOn);
 
 		const sentContentPartCount = message.ttsSentContentPartCount ?? 0;
 		const nextContentParts = (final ? messageContentParts : messageContentParts.slice(0, -1)).slice(
@@ -3250,8 +3250,7 @@
 		let contents: { type: string; content: string }[] = [];
 		messages.forEach((message) => {
 			if (message?.role !== 'user') {
-				const messageContent =
-					getOutputText(message?.output) || removeAllDetails(message?.content ?? '');
+				const messageContent = visibleMessageText(message);
 				if (!messageContent.includes('```') && !messageContent.includes('<')) {
 					return;
 				}
@@ -4553,8 +4552,7 @@
 				await processNextInQueue(chatId);
 				return;
 			}
-			const visibleContent =
-				getOutputText(message?.output) || removeAllDetails(message?.content ?? '');
+			const visibleContent = visibleMessageText(message);
 
 			if ($settings.responseAutoCopy) {
 				copyToClipboard(visibleContent);
