@@ -62,12 +62,23 @@ using it for inline citations. Source buttons and saved chats keep their origina
 passage IDs. The server checks access again when the reader opens a source.
 During a rolling update an older broker can still return its original labels.
 
-Run the offline launcher and renderer checks from this repository. The Python
-test uses the Open WebUI backend environment and a simulated provider.
+Run the offline checks from this repository in the Open WebUI backend
+environment. The reply test uses a simulated provider. The upload test
+opens real Word packages in a temporary local database, verifies the text
+that the chat would read and deletes the uploads. Run these checks in the
+same environment as the service you intend to deploy.
+
+The WebOS slim build reads DOCX body paragraphs and text in table cells
+using the XML library already in `backend/requirements-slim.txt`. The main
+XML part must fit within 8 MiB and the whole upload must pass the configured
+archive and text limits. No remote converter is required. Headers, footers,
+comments and images are outside the scope of this reader. Standard slim
+installations without WebOS keep their original extraction rules.
 
 ```sh
 node --test webos/*.test.mjs
 python3 webos/reply_text.py
+python3 webos/upload_deletion.py
 ```
 
 ## Metered chat

@@ -5,7 +5,7 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from bs4 import BeautifulSoup
 from langchain_core.documents import Document
@@ -56,6 +56,56 @@ class DocxLoader(TextLoader):
 
 def _read_xml(archive, member):
     return etree.fromstring(archive.read(member), parser=etree.XMLParser(resolve_entities=False, no_network=True))
+
+
+class WebOSDocxLoader(TextLoader):
+    """Read the Word body locally in the WebOS slim image, using its existing XML reader."""
+
+    def load(self) -> list[Document]:
+        try:
+            with ZipFile(self.file_path) as archive:
+                parts = [item for item in archive.infolist() if item.filename == 'word/document.xml']
+                if len(parts) != 1 or parts[0].file_size > 8 * 1024 * 1024:
+                    raise ValueError
+                root = _read_xml(archive, parts[0])
+            name = etree.QName(root)
+            if (
+                root.getroottree().docinfo.doctype
+                or name.localname != 'document'
+                or name.namespace not in {
+                    'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+                    'http://purl.oclc.org/ooxml/wordprocessingml/main',
+                }
+            ):
+                raise ValueError
+            w = '{' + name.namespace + '}'
+            body = root.find(w + 'body')
+            if body is None:
+                raise ValueError
+        except (BadZipFile, KeyError, OSError, RuntimeError, ValueError, etree.XMLSyntaxError) as error:
+            raise ValueError('Cannot read this Word document. Try saving its text as a .txt file.') from error
+
+        # Keep text split across formatting runs together. Never open links, images,
+        # headers, footers or comments. Skip deleted runs and duplicate drawing fallbacks.
+        chunks = []
+        skip = {w + tag for tag in ('del', 'moveFrom', 'drawing', 'pict', 'object', 'pPr', 'rPr')}
+        walk = etree.iterwalk(body, events=('start',))
+        for _, node in walk:
+            hidden = node.find(w + 'rPr/' + w + 'vanish') if node.tag == w + 'r' else None
+            if node.tag in skip or (hidden is not None and hidden.get(w + 'val') not in ('0', 'false', 'off')):
+                walk.skip_subtree()
+            elif node.tag == w + 'p':
+                chunks.append('\n\n')
+            elif node.tag == w + 't':
+                chunks.append(node.text or '')
+            elif node.tag == w + 'tab':
+                chunks.append('\t')
+            elif node.tag in (w + 'br', w + 'cr'):
+                chunks.append('\n')
+        text = ''.join(chunks).strip()
+        if not text:
+            raise ValueError('No readable Word text. Try a .txt file with the text you want to discuss.')
+        return [Document(page_content=text, metadata={'source': self.file_path})]
 
 
 def _html_body_text(markup):

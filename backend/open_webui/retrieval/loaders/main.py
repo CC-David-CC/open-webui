@@ -28,6 +28,7 @@ from open_webui.retrieval.loaders.local import (
     MsgLoader,
     OdtLoader,
     TextLoader,
+    WebOSDocxLoader,
 )
 from open_webui.retrieval.loaders.mineru import MinerULoader
 from open_webui.retrieval.loaders.mistral import MistralLoader
@@ -758,6 +759,8 @@ class Loader:
             )
         else:
             if USE_SLIM:
+                if file_ext == 'docx' and os.getenv('WEBOS_SESSION_EXCHANGE'):
+                    return WebOSDocxLoader(file_path)
                 if file_ext == 'csv':
                     return CSVLoaderWithSummary(file_path, filename, self._detect_text_encoding(file_path))
                 if file_ext in ['htm', 'html']:

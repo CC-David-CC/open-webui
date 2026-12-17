@@ -27,6 +27,10 @@ Ask **exactly the same question** in three **new chats**.
 
 Choose **New Chat** and restore your original settings when you finish. Charges depend on model use. Check the CC price and receipts in the chat. Sending another question or using a tool can add to the cost.
 
+**Try your own document.** Open WebUI can search plain text (`.txt`), Markdown (`.md`) and Word documents (`.docx`). Paste one picnic notice into a blank Word document, save it as a `.docx` and attach it in a new chat. Check the sentence with the code. Line numbers count the text the chat reads and can differ from the page in Word.
+
+For Word files, put the information in the main document or a table. Pictures, comments, headers and footers are left out. If a file is too large or has only scanned pages, copy the part you need into a small text file.
+
 **How to check the answer.** Look under the reply for the source buttons. Open the one for line 9 and read the sentence in the notice. The code should match the reply. A model can guess, quote the wrong passage or copy a reference incorrectly. If the reply says **unverified source**, check the text yourself before relying on it. A full-text answer can appear without a passage link.
 
 ## Choose what the chat can read
